@@ -193,6 +193,7 @@ async function cmdStatus(): Promise<number> {
   }
   console.log(`Bridge ${s.bridgeId} "${s.name}"  up ${s.uptimeS}s  watches :${s.wsPort}/v1  hooks 127.0.0.1:${s.hookPort}`);
   console.log(`SDK delivery: ${s.sdk ? "available" : "off"}   Deepgram key: ${s.deepgramKey ? "found" : "missing"}   pairing: ${s.pairing.open ? "OPEN" : "closed"}`);
+  if (!s.deepgramKey) console.log(`  Add a Deepgram key for voice prompts:  security add-generic-password -s claude-watch-deepgram -a "$USER" -w <key>`);
   console.log(`\nConnected watches (${s.watches.length}):`);
   for (const w of s.watches) console.log(`  ${w.deviceName}  ${w.ip}  since ${ago(w.connectedAt)}`);
   console.log(`\nSessions (${s.sessions.length}):`);

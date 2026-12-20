@@ -160,3 +160,14 @@ test("real 2.1.353 shapes: queued prompt, task notification, interrupt with hook
   assert.deepEqual(interrupted, ["s1"]);
   store.close();
 });
+
+test("watch-friendly text: commands without cd noise, markdown stripped, insight parsing", async () => {
+  const { describeTool, plainText } = await import("../src/text.js");
+  const { parseInsight } = await import("../src/insight.js");
+  assert.equal(describeTool("Bash", { command: "cd /Users/k/code/x && npm test" }), "Running npm test");
+  assert.equal(describeTool("Bash", { command: "FOO=1 timeout 60 node --test" }), "Running node --test");
+  assert.equal(describeTool("Bash", { command: "python3 - <<'EOF'\nprint(1)\nEOF", description: "count rows" }), "Count rows");
+  assert.equal(plainText("Run `npm test` and **then** see [docs](http://x)"), "Run npm test and then see docs");
+  assert.equal(parseInsight("nope"), null);
+  assert.deepEqual(parseInsight('x {"summary":"S","replies":["a"," a ","b"]} y'), { summary: "S", replies: ["a", "b"] });
+});

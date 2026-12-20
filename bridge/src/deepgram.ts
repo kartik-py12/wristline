@@ -16,9 +16,11 @@ export async function getDeepgramKey(): Promise<string | null> {
   if (process.env.DEEPGRAM_API_KEY) return process.env.DEEPGRAM_API_KEY.trim();
   if (cachedKey !== undefined) return cachedKey;
   if (process.platform !== "darwin") return (cachedKey = null);
-  const r = await run("security", ["find-generic-password", "-s", "claude-watch-deepgram", "-w"], { timeoutMs: 5000 });
-  cachedKey = r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
-  return cachedKey;
+  const item = process.env.CLAUDE_WATCH_KEYCHAIN_ITEM || "claude-watch-deepgram";
+  const r = await run("security", ["find-generic-password", "-s", item, "-w"], { timeoutMs: 5000 });
+  const key = r.code === 0 && r.stdout.trim() ? r.stdout.trim() : null;
+  if (key) cachedKey = key; // a missing key is looked up again next time, so adding one needs no restart
+  return key;
 }
 
 export function clearKeyCache(): void {
@@ -26,7 +28,7 @@ export function clearKeyCache(): void {
 }
 
 export const NO_KEY_ERROR =
-  "No Deepgram API key on the Mac. Add one with: security add-generic-password -s claude-watch-deepgram -a \"$USER\" -w <key>  (or set DEEPGRAM_API_KEY), then restart the bridge.";
+  "No Deepgram key on your Mac yet. Run `claude-watch status` there for how to add one.";
 
 export interface SttCallbacks {
   result(text: string, isFinal: boolean): void;

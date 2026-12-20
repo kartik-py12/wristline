@@ -6,6 +6,7 @@ import test from "node:test";
 import WebSocket, { WebSocketServer } from "ws";
 import { statePath } from "../src/state.js";
 import { FakeWatch, HandshakeError, generateCode, type WatchCreds } from "./fake-watch.js";
+import { InsightService } from "../src/insight.js";
 import { SESSION_ID, hookFixture, sleep, startBridge, waitFor, type TestBridge } from "./helpers.js";
 
 async function pairWatch(tb: TestBridge, code = generateCode()): Promise<FakeWatch> {
@@ -449,6 +450,39 @@ test("after a bridge restart, a live session is found again in its tmux pane", a
   }
 });
 
+test("insight: pushed to subscribers after subscribe, cached until the session moves on; history pages back", async () => {
+  const prompts: string[] = [];
+  const insights = new InsightService(async (p) => {
+    prompts.push(p);
+    return 'Sure:\n{"summary":"Fixed the login test; waiting for you.","replies":["Run the tests","Commit it","Run the tests","Open a PR","Explain the fix"]}';
+  }, true);
+  const tb = await startBridge({ withTranscript: true, insights });
+  try {
+    const w = await pairWatch(tb);
+    await w.request({ t: "session.subscribe", sessionId: SESSION_ID });
+    const ins = await w.next((m) => m.t === "session.insight" && !m.pending && m.summary, 3000);
+    assert.equal(ins.summary, "Fixed the login test; waiting for you.");
+    assert.deepEqual(ins.replies, ["Run the tests", "Commit it", "Open a PR", "Explain the fix"]); // de-duplicated, max 4
+    assert.match(prompts[0], /Project: pulse-api/);
+    assert.match(prompts[0], /USER: /);
+    // Asking again with nothing new: answered from cache, no new model call.
+    const again = await w.request({ t: "session.insight", sessionId: SESSION_ID });
+    assert.equal(again.pending, false);
+    assert.equal(again.summary, ins.summary);
+    assert.equal(prompts.length, 1);
+
+    // History: newest page first, then older with `before`, inclusive of the boundary timestamp.
+    const p1 = await w.request({ t: "session.history", sessionId: SESSION_ID, limit: 4 });
+    assert.equal(p1.events.length, 4);
+    assert.equal(p1.more, true);
+    const p2 = await w.request({ t: "session.history", sessionId: SESSION_ID, before: p1.events[0].ts, limit: 100 });
+    assert.ok(p2.events.length >= 1 && p2.more === false);
+    assert.ok(p2.events.every((e: any) => e.ts <= p1.events[0].ts));
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
 test("stt: no key -> clear error; with key -> proxied to (fake) Deepgram", async () => {
   const saved = { key: process.env.DEEPGRAM_API_KEY, url: process.env.CLAUDE_WATCH_DEEPGRAM_URL };
   delete process.env.DEEPGRAM_API_KEY;
@@ -479,7 +513,7 @@ test("stt: no key -> clear error; with key -> proxied to (fake) Deepgram", async
     const w = await pairWatch(tb);
     let ack = await w.request({ t: "stt.start", streamId: "s1", sampleRate: 16000, encoding: "linear16", channels: 1 });
     assert.equal(ack.ok, false);
-    assert.match(ack.error, /Deepgram API key/);
+    assert.match(ack.error, /No Deepgram key/);
 
     process.env.DEEPGRAM_API_KEY = "test-key";
     process.env.CLAUDE_WATCH_DEEPGRAM_URL = `ws://127.0.0.1:${(dg.address() as any).port}/v1/listen`;

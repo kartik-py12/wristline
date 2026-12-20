@@ -20,6 +20,8 @@ function readStdin(maxBytes = 16 * 1024 * 1024): Promise<string> {
 }
 
 export async function runHook(event: string): Promise<void> {
+  // The bridge's own helper runs (session insights) must not show up as sessions.
+  if (process.env.CLAUDE_WATCH_INTERNAL === "1") return;
   const ts = Date.now();
   const raw = await readStdin();
   let payload: Record<string, unknown> = {};

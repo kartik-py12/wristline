@@ -25,6 +25,8 @@ export interface Session {
   pendingPermissionId: string | null;
   controllable: { tmux: boolean; sdk: boolean };
   model: string | null;
+  /** A Claude Code process still has this session open (so idle means "paused", not "done"). */
+  open: boolean;
 }
 
 export type EventKind =
@@ -75,7 +77,7 @@ export class SessionStore extends EventEmitter {
   private pending = new Map<string, NodeJS.Timeout>();
   sdkAvailable = false;
 
-  constructor(private coalesceMs = 150) {
+  constructor(private coalesceMs = 150, private maxEvents = MAX_EVENTS) {
     super();
   }
 
@@ -116,6 +118,7 @@ export class SessionStore extends EventEmitter {
         pendingPermissionId: null,
         controllable: { tmux: false, sdk: false },
         model: null,
+        open: false,
       },
       events: [],
       transcriptPath: null,
@@ -184,7 +187,7 @@ export class SessionStore extends EventEmitter {
     if (!rec) return;
     ev.text = ev.text.length > 500 ? ev.text.slice(0, 499) + "…" : ev.text;
     rec.events.push(ev);
-    if (rec.events.length > MAX_EVENTS) rec.events.splice(0, rec.events.length - MAX_EVENTS);
+    if (rec.events.length > this.maxEvents) rec.events.splice(0, rec.events.length - this.maxEvents);
     if (!opts.silent) this.emit("event", id, ev);
   }
 

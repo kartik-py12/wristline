@@ -3,6 +3,7 @@
  * session tracking, prompt delivery, permissions and the Deepgram proxy.
  */
 import crypto from "node:crypto";
+import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
@@ -29,9 +30,10 @@ import { RateLimiter } from "./ratelimit.js";
 import { loadSdkRunner, type SdkLoader, type SdkRunner } from "./sdk.js";
 import { SessionStore, type Session, type SessionRecord, type WatchEvent } from "./sessions.js";
 import { createControlToken, loadState, saveState, type BridgeState, type PairedDevice } from "./state.js";
-import { clip, describeTool, shortModel } from "./text.js";
+import { clip, describeTool, plainText, shortModel } from "./text.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
-import { TranscriptTailer } from "./transcript.js";
+import { InsightService, type Insight } from "./insight.js";
+import { loadHistory, TranscriptTailer } from "./transcript.js";
 
 export interface BridgeOptions {
   wsHost?: string;
@@ -48,6 +50,7 @@ export interface BridgeOptions {
   tmux?: Tmux;
   coalesceMs?: number;
   tailIntervalMs?: number;
+  insights?: InsightService;
 }
 
 interface PairWindow {
@@ -60,7 +63,8 @@ interface PairWindow {
 const MAX_PREAUTH = 8;
 const MAX_PREAUTH_PER_IP = 3;
 const MAX_PROMPT = 4000;
-const DISCOVER_MAX_AGE_MS = 24 * 3600_000;
+const DISCOVER_MAX_AGE_MS = 72 * 3600_000; // the watch pages through older ones with "Load more"
+const HISTORY_PAGE = 40;
 
 type Json = Record<string, any>;
 
@@ -82,6 +86,9 @@ export class Bridge implements ConnectionHost {
   private timers: NodeJS.Timeout[] = [];
   private startedAt = Date.now();
   private lastStopTs = new Map<string, number>();
+  readonly insights: InsightService;
+  private history = new Map<string, { size: number; events: WatchEvent[] }>();
+  private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
   name = "Mac";
   wsPort = 0;
@@ -91,6 +98,7 @@ export class Bridge implements ConnectionHost {
     this.store = new SessionStore(opts.coalesceMs ?? 150);
     this.tailer = new TranscriptTailer(this.store, opts.tailIntervalMs ?? 500);
     this.tmux = opts.tmux ?? new Tmux();
+    this.insights = opts.insights ?? new InsightService();
   }
 
   get bridgeId(): string {
@@ -118,7 +126,10 @@ export class Bridge implements ConnectionHost {
     this.sdk = await loadSdkRunner(this.opts.sdk !== false, this.opts.sdkLoader);
     this.store.sdkAvailable = this.sdk.available;
 
-    this.store.on("updated", (s: Session) => this.broadcast({ t: "session.updated", session: s }));
+    this.store.on("updated", (s: Session) => {
+      this.broadcast({ t: "session.updated", session: s });
+      this.maybeRefreshInsight(s.id);
+    });
     this.store.on("event", (sessionId: string, event: WatchEvent) => {
       for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
     });
@@ -292,8 +303,27 @@ export class Bridge implements ConnectionHost {
         conn.subs.add(rec.session.id);
         conn.send({ t: "session.snapshot", id, session: rec.session, events: this.store.snapshotEvents(rec.session.id) });
         void this.tailer.poke(rec.session.id);
+        // Have a summary and suggested replies ready by the time the user looks for them.
+        const have = this.insights.cached(rec.session.id);
+        if (have) conn.send(insightMsg(rec.session.id, have, !this.insights.fresh(rec)));
+        void this.pushInsight(rec.session.id);
         return;
       }
+      case "session.insight": {
+        const rec = typeof m.sessionId === "string" ? this.store.get(m.sessionId) : undefined;
+        if (!rec) {
+          conn.send({ t: "error", code: "unknown_session", message: "No such session", id });
+          return;
+        }
+        const have = this.insights.cached(rec.session.id);
+        const fresh = this.insights.fresh(rec);
+        conn.send({ ...insightMsg(rec.session.id, have, !fresh && this.insights.enabled), id });
+        if (!fresh) void this.pushInsight(rec.session.id);
+        return;
+      }
+      case "session.history":
+        void this.historyPage(m).then((r) => conn.send({ t: "session.history", id, ...r }));
+        return;
       case "session.unsubscribe":
         if (typeof m.sessionId === "string") conn.subs.delete(m.sessionId);
         return;
@@ -440,6 +470,60 @@ export class Bridge implements ConnectionHost {
     }
   }
 
+  // ---------------------------------------------------------------- insight and history
+
+  /** Generate (if needed) and send the session's insight to every watch subscribed to it. */
+  private async pushInsight(sessionId: string): Promise<void> {
+    const rec = this.store.get(sessionId);
+    if (!rec || !this.insights.enabled) return;
+    const ins = await this.insights.ensure(rec);
+    const msg = ins ? insightMsg(sessionId, ins, false) : { t: "session.insight", sessionId, summary: this.insights.cached(sessionId)?.summary ?? "", replies: this.insights.cached(sessionId)?.replies ?? [], pending: false, failed: true };
+    for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send(msg);
+  }
+
+  /** When a watched session settles (turn over, asks for approval), refresh its insight. */
+  private maybeRefreshInsight(sessionId: string): void {
+    const rec = this.store.get(sessionId);
+    if (!rec || !this.insights.enabled || this.insights.fresh(rec)) return;
+    if (rec.session.status === "working") return; // wait until the turn settles
+    if (![...this.conns].some((c) => c.isOpen && c.subs.has(sessionId))) return;
+    clearTimeout(this.insightTimers.get(sessionId));
+    const t = setTimeout(() => {
+      this.insightTimers.delete(sessionId);
+      void this.pushInsight(sessionId);
+    }, 2_500);
+    t.unref?.();
+    this.insightTimers.set(sessionId, t);
+  }
+
+  /** Older events for scroll-back: everything at or before `before` (epoch ms), newest page. */
+  private async historyPage(m: Json): Promise<Json> {
+    const rec = typeof m.sessionId === "string" ? this.store.get(m.sessionId) : undefined;
+    if (!rec) return { sessionId: m.sessionId, events: [], more: false, error: "unknown_session" };
+    const before = typeof m.before === "number" ? m.before : Number.MAX_SAFE_INTEGER;
+    const limit = Math.min(Math.max(typeof m.limit === "number" ? Math.floor(m.limit) : HISTORY_PAGE, 1), 100);
+    let all: WatchEvent[] = rec.events;
+    if (rec.transcriptPath) {
+      try {
+        const { size } = await fs.promises.stat(rec.transcriptPath);
+        let h = this.history.get(rec.session.id);
+        if (!h || h.size !== size) {
+          h = { size, events: await loadHistory(rec.transcriptPath, rec.session.id) };
+          this.history.set(rec.session.id, h);
+          if (this.history.size > 4) this.history.delete(this.history.keys().next().value!);
+        }
+        all = h.events;
+      } catch (e) {
+        log.debug("history load failed", (e as Error).message);
+      }
+    }
+    // Inclusive of `before`: events sharing a timestamp would otherwise be lost; the watch de-duplicates.
+    let end = all.length;
+    while (end > 0 && all[end - 1].ts > before) end--;
+    const start = Math.max(0, end - limit);
+    return { sessionId: rec.session.id, events: all.slice(start, end), more: start > 0 };
+  }
+
   // ---------------------------------------------------------------- speech to text
 
   private async sttStart(conn: WatchConnection, m: Json): Promise<{ ok: boolean; error?: string }> {
@@ -555,7 +639,7 @@ export class Bridge implements ConnectionHost {
         this.lastStopTs.set(sid, hookTs);
         patch.status = "waiting_input";
         patch.activity = "Waiting for you";
-        if (typeof p.last_assistant_message === "string" && p.last_assistant_message.trim()) patch.lastMessage = clip(p.last_assistant_message, 280);
+        if (typeof p.last_assistant_message === "string" && p.last_assistant_message.trim()) patch.lastMessage = clip(plainText(p.last_assistant_message), 280);
         // Claude Code flushes the final assistant line a moment after the Stop hook; wait for it so
         // the feed shows Claude's last message before "Finished".
         void this.waitForText(sid, typeof p.last_assistant_message === "string" ? p.last_assistant_message : "").then(() =>
@@ -598,7 +682,7 @@ export class Bridge implements ConnectionHost {
 
   /** Poke the transcript until an assistant_text starting like `text` has arrived (max ~3 s). */
   private async waitForText(sid: string, text: string): Promise<void> {
-    const want = clip(text.trim(), 500).slice(0, 80);
+    const want = clip(plainText(text.trim()), 500).slice(0, 80);
     const seen = () => !want || !!this.store.get(sid)?.events.slice(-20).some((e) => e.kind === "assistant_text" && e.text.slice(0, 80) === want);
     for (let i = 0; i < 20 && !seen(); i++) {
       await this.tailer.poke(sid);
@@ -656,8 +740,9 @@ export class Bridge implements ConnectionHost {
     let panes: Array<{ pane: string; pid: number }> | null = null;
     for (const rec of this.store.all()) {
       const pid = rec.sdkRunning ? null : (live.get(rec.session.id) ?? null);
-      let changed = pid !== rec.livePid;
+      let changed = pid !== rec.livePid || rec.session.open !== !!pid;
       rec.livePid = pid;
+      rec.session.open = !!pid;
       if (pid && !rec.tmuxPane) {
         // The pane comes from hook payloads and is lost when the bridge restarts. Find it again:
         // the pane's own process is claude (`claude-watch run`) or a shell above it.
@@ -916,6 +1001,10 @@ async function ancestors(pid: number, depth: number): Promise<number[]> {
     cur = pp;
   }
   return out;
+}
+
+function insightMsg(sessionId: string, ins: Insight | undefined, pending: boolean): Json {
+  return { t: "session.insight", sessionId, summary: ins?.summary ?? "", replies: ins?.replies ?? [], pending };
 }
 
 function paneRef(rec: SessionRecord): PaneRef | null {

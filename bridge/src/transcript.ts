@@ -11,14 +11,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { log } from "./log.js";
 import {
+  SessionStore,
   normTodoStatus,
   todoSummary,
   todosFromTasks,
   type SessionRecord,
-  type SessionStore,
   type WatchEvent,
 } from "./sessions.js";
-import { clip, describeTool, shortModel } from "./text.js";
+import { clip, describeTool, plainText, shortModel } from "./text.js";
 
 const TODO_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"]);
 
@@ -171,7 +171,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
     for (const it of content) {
       if (!it || typeof it !== "object") continue;
       if (it.type === "text" && String(it.text ?? "").trim()) {
-        const text = String(it.text);
+        const text = plainText(String(it.text));
         emit({ ts, kind: "assistant_text", text: clip(text, 500) });
         patch.lastMessage = clip(text, 280);
       } else if (it.type === "tool_use") {
@@ -259,7 +259,7 @@ interface TailState {
   busy: boolean;
 }
 
-const INITIAL_TAIL_BYTES = 512 * 1024;
+const INITIAL_TAIL_BYTES = 3 * 1024 * 1024; // request blobs are large; 512 KB held only ~30 events
 
 /**
  * Polls transcript files of tracked sessions and feeds new lines to applyTranscriptLine.
@@ -297,6 +297,9 @@ export class TranscriptTailer {
     try {
       const size = (await fs.promises.stat(file)).size;
       if (size > INITIAL_TAIL_BYTES) {
+        // To-do lists are built from TaskCreate/TaskUpdate/TodoWrite calls that may sit before the
+        // tail; replay just those lines first so task names survive (events from them are dropped).
+        await this.replayTodoLines(sessionId, file, size - INITIAL_TAIL_BYTES);
         st.offset = size - INITIAL_TAIL_BYTES;
         st.partial = "";
         await this.read(sessionId, st, false, true);
@@ -306,6 +309,21 @@ export class TranscriptTailer {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") log.debug("transcript read failed", (e as Error).message);
     }
+  }
+
+  private async replayTodoLines(sessionId: string, file: string, end: number): Promise<void> {
+    const rec = this.store.get(sessionId);
+    if (!rec || end <= 0) return;
+    const keep = rec.events.length;
+    await forEachLine(file, end, (line) => {
+      if (!TODO_LINE.test(line)) return;
+      try {
+        applyTranscriptLine(this.store, rec, JSON.parse(line), false);
+      } catch {
+        /* partial or odd line */
+      }
+    });
+    rec.events.splice(keep);
   }
 
   untrack(sessionId: string): void {
@@ -382,4 +400,49 @@ export class TranscriptTailer {
       st.busy = false;
     }
   }
+}
+
+const TODO_LINE = /"(?:TaskCreate|TaskUpdate|TodoWrite)"|"task":\{"id"/;
+
+/** Calls fn for each complete line in the first `end` bytes of a file, streaming. */
+async function forEachLine(file: string, end: number, fn: (line: string) => void): Promise<void> {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    let pos = 0;
+    let carry = "";
+    while (pos < end) {
+      const { bytesRead } = await fh.read(chunk, 0, Math.min(chunk.length, end - pos), pos);
+      if (!bytesRead) break;
+      pos += bytesRead;
+      const parts = (carry + chunk.subarray(0, bytesRead).toString("utf8")).split("\n");
+      carry = parts.pop() ?? "";
+      for (const l of parts) if (l) fn(l);
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+export const HISTORY_MAX_EVENTS = 3000;
+const SKIP_LINE = /^\{"type":"(?:api-request|file-history|mode|permission-mode|session-owner|atis-latch|tools-used|last-prompt|call-started|queue-operation)/;
+
+/**
+ * Every watch event in a whole transcript, oldest first (capped to the newest HISTORY_MAX_EVENTS).
+ * Used for scroll-back: the live record only keeps the newest 200.
+ */
+export async function loadHistory(file: string, sessionId: string): Promise<WatchEvent[]> {
+  const store = new SessionStore(0, HISTORY_MAX_EVENTS);
+  const rec = store.ensure(sessionId);
+  const { size } = await fs.promises.stat(file);
+  await forEachLine(file, size, (line) => {
+    if (SKIP_LINE.test(line)) return; // big bookkeeping records with nothing for the watch
+    try {
+      applyTranscriptLine(store, rec, JSON.parse(line), false);
+    } catch {
+      /* skip */
+    }
+  });
+  store.close();
+  return rec.events;
 }
