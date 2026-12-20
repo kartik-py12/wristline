@@ -5,7 +5,7 @@ agp = "8.13.2"
 kotlin = "2.3.21"
 coroutines = "1.10.2"
 serialization = "1.11.0"
-okhttp = "5.5.1"
+okhttp = "5.4.0"  # 5.5.x needs compileSdk 37, which AGP 8.13 cannot use
 junit = "4.13.2"
 
 coreKtx = "1.16.0"
