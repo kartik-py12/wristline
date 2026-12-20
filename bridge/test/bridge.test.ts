@@ -1,3 +1,4 @@
+import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -380,6 +381,59 @@ test("SDK delivery for idle sessions routes canUseTool to the watch", async () =
     assert.equal(calls[0].options.env.CLAUDE_WATCH_SDK, "1");
     await waitFor(() => !tb.bridge.store.get(SESSION_ID)!.sdkRunning, 3000, "sdk done");
     assert.equal(tb.bridge.store.get(SESSION_ID)!.session.status, "idle");
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("SDK delivery is refused while a live Claude Code process has the session open", async () => {
+  const calls: any[] = [];
+  const fakeSdk = { query: (a: any) => (calls.push(a), (async function* () {})()) };
+  const tb = await startBridge({ withTranscript: true, sdk: true, sdkLoader: async () => fakeSdk });
+  try {
+    // Claude Code's own marker for a running session: ~/.claude/sessions/<pid>.json (our pid is alive).
+    fs.mkdirSync(path.join(tb.claudeDir, "sessions"), { recursive: true });
+    const marker = path.join(tb.claudeDir, "sessions", `${process.pid}.json`);
+    fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, sessionId: SESSION_ID, cwd: "/x", kind: "interactive" }));
+    const w = await pairWatch(tb);
+    const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "hi" });
+    assert.equal(ack.ok, false);
+    assert.match(ack.error, /still open in a terminal/);
+    assert.equal(calls.length, 0);
+    await waitFor(async () => (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID).controllable.sdk === false, 3000, "sdk off");
+    // Process gone (stale marker with a dead pid): headless resume works again.
+    fs.writeFileSync(marker, JSON.stringify({ pid: 2 ** 22 + 12345, sessionId: SESSION_ID }));
+    const ack2 = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "hi" });
+    assert.equal(ack2.ok, true);
+    assert.equal(ack2.via, "sdk");
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("after a bridge restart, a live session is found again in its tmux pane", async () => {
+  const sent: string[] = [];
+  const tmux = {
+    listPanes: async () => [{ pane: "%7", pid: process.pid }],
+    paneAlive: async (r: any) => r.pane === "%7",
+    sendPrompt: async (_r: any, text: string) => void sent.push(text),
+    sendEscape: async () => undefined,
+    available: async () => true,
+  } as any;
+  const marker = (dir: string) => {
+    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SESSION_ID }));
+  };
+  const tb = await startBridge({ withTranscript: true, tmux, discover: false });
+  try {
+    marker(tb.claudeDir);
+    await tb.bridge.discover();
+    const w = await pairWatch(tb);
+    const s = (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID);
+    assert.deepEqual(s.controllable, { tmux: true, sdk: false });
+    const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "run the tests" });
+    assert.deepEqual([ack.ok, ack.via], [true, "tmux"]);
+    assert.deepEqual(sent, ["run the tests"]);
   } finally {
     await tb.bridge.stop();
   }

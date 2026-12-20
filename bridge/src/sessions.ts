@@ -63,6 +63,8 @@ export interface SessionRecord {
   toolNames: Map<string, string>;
   toolInputs: Map<string, Record<string, unknown>>;
   sdkRunning: boolean;
+  /** Pid of a running Claude Code process that has this session open (not one the bridge started). */
+  livePid: number | null;
 }
 
 const MAX_EVENTS = 200;
@@ -127,6 +129,7 @@ export class SessionStore extends EventEmitter {
       toolNames: new Map(),
       toolInputs: new Map(),
       sdkRunning: false,
+      livePid: null,
     };
     this.recs.set(id, rec);
     this.refreshControllable(rec);
@@ -151,7 +154,7 @@ export class SessionStore extends EventEmitter {
     const s = rec.session;
     s.controllable = {
       tmux: !!rec.tmuxPane && rec.tmuxAlive,
-      sdk: this.sdkAvailable && !rec.sdkRunning && (s.status === "idle" || s.status === "ended"),
+      sdk: this.sdkAvailable && !rec.sdkRunning && !rec.livePid && (s.status === "idle" || s.status === "ended"),
     };
   }
 

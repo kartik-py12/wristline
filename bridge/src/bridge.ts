@@ -20,6 +20,8 @@ import { WatchConnection, type ConnectionHost, type PairResult } from "./connect
 import { getDeepgramKey, NO_KEY_ERROR, SttStream } from "./deepgram.js";
 import { findRecentTranscripts } from "./discovery.js";
 import { gitBranch } from "./git.js";
+import { run } from "./exec.js";
+import { liveSessions } from "./liveness.js";
 import { log } from "./log.js";
 import { advertise, macDisplayName, type Advertisement } from "./mdns.js";
 import { PermissionManager, type PermissionOutcome } from "./permissions.js";
@@ -126,6 +128,11 @@ export class Bridge implements ConnectionHost {
       this.removedAt.set(sessionId, Date.now());
       for (const c of this.conns) c.subs.delete(sessionId);
       this.broadcast({ t: "session.removed", sessionId });
+    });
+    this.store.on("interrupted", (sessionId: string, ts: number) => {
+      // Esc, or "No" in the terminal's permission dialog: no hook fires, only the transcript says so.
+      this.lastStopTs.set(sessionId, Math.max(ts, Date.now()));
+      this.permissions.observeHook(sessionId, "Interrupt");
     });
     this.permissions.on("request", (msg) => this.broadcast(msg));
     this.permissions.on("resolved", (r: { requestId: string; sessionId: string; decision: string; by: string }) => {
@@ -352,6 +359,12 @@ export class Bridge implements ConnectionHost {
     }
     const st = rec.session.status;
     if (this.sdk.available && (st === "idle" || st === "ended") && !rec.sdkRunning) {
+      await this.refreshLive();
+      if (rec.livePid)
+        return {
+          ok: false,
+          error: "Session is still open in a terminal outside tmux; a headless run would fork the conversation. Close it there, or start sessions with `claude-watch run`.",
+        };
       this.runSdk(rec, text);
       return { ok: true, via: "sdk" };
     }
@@ -389,7 +402,7 @@ export class Bridge implements ConnectionHost {
     signal.addEventListener?.("abort", onAbort, { once: true });
     const o = await outcome;
     signal.removeEventListener?.("abort", onAbort);
-    this.markPermissionDone(sessionId, o);
+    this.markPermissionDone(sessionId, o, describeTool(tool, input));
     return o.decision === "allow" ? { allow: true } : { allow: false, message: o.message || (o.decision === "timeout" ? "No answer from watch" : "Denied from Claude Watch") };
   }
 
@@ -398,7 +411,7 @@ export class Bridge implements ConnectionHost {
     this.store.addEvent(sessionId, { ts: Date.now(), kind: "permission", text: `Asks: ${summary}` });
   }
 
-  private markPermissionDone(sessionId: string, o: PermissionOutcome): void {
+  private markPermissionDone(sessionId: string, o: PermissionOutcome, doing: string): void {
     const rec = this.store.get(sessionId);
     if (!rec) return;
     const text =
@@ -406,7 +419,11 @@ export class Bridge implements ConnectionHost {
     if (o.decision !== "cancelled") this.store.addEvent(sessionId, { ts: Date.now(), kind: "permission", text });
     const patch: Partial<Session> = { pendingPermissionId: null, lastActivityAt: Date.now() };
     if (o.decision === "timeout") patch.activity = "Waiting for permission in terminal";
-    else if (rec.session.status === "needs_permission") patch.status = "working";
+    else {
+      if (rec.session.status === "needs_permission") patch.status = "working";
+      if (o.decision === "allow") patch.activity = clip(doing, 60);
+      else if (o.decision === "deny") patch.activity = clip(`Denied: ${doing}`, 60);
+    }
     this.store.patch(sessionId, patch);
   }
 
@@ -498,6 +515,9 @@ export class Bridge implements ConnectionHost {
         break;
       }
       case "UserPromptSubmit":
+        // A background-task notification injected by Claude Code is not a turn the user started;
+        // if Claude acts on it, PreToolUse/Stop will move the status.
+        if (typeof p.prompt === "string" && p.prompt.trimStart().startsWith("<task-notification>")) break;
         this.lastStopTs.delete(sid);
         patch.status = "working";
         patch.activity = "Thinking…";
@@ -506,7 +526,8 @@ export class Bridge implements ConnectionHost {
       case "PreToolUse":
         if (!stale) {
           if (!s.pendingPermissionId) patch.status = "working";
-          if (toolName) patch.activity = describeTool(toolName, p.tool_input);
+          // Async: can arrive after the PermissionRequest hook has set "Needs OK: …"; keep that.
+          if (toolName && !s.pendingPermissionId) patch.activity = describeTool(toolName, p.tool_input);
         }
         if (noTranscript && toolName) add({ kind: "tool_use", tool: toolName, text: describeTool(toolName, p.tool_input, 300) });
         break;
@@ -535,7 +556,11 @@ export class Bridge implements ConnectionHost {
         patch.status = "waiting_input";
         patch.activity = "Waiting for you";
         if (typeof p.last_assistant_message === "string" && p.last_assistant_message.trim()) patch.lastMessage = clip(p.last_assistant_message, 280);
-        add({ kind: "stop", text: "Finished; waiting for you" });
+        // Claude Code flushes the final assistant line a moment after the Stop hook; wait for it so
+        // the feed shows Claude's last message before "Finished".
+        void this.waitForText(sid, typeof p.last_assistant_message === "string" ? p.last_assistant_message : "").then(() =>
+          add({ kind: "stop", text: "Finished; waiting for you" }),
+        );
         break;
       case "StopFailure":
         this.lastStopTs.set(sid, hookTs);
@@ -571,6 +596,17 @@ export class Bridge implements ConnectionHost {
     return null;
   }
 
+  /** Poke the transcript until an assistant_text starting like `text` has arrived (max ~3 s). */
+  private async waitForText(sid: string, text: string): Promise<void> {
+    const want = clip(text.trim(), 500).slice(0, 80);
+    const seen = () => !want || !!this.store.get(sid)?.events.slice(-20).some((e) => e.kind === "assistant_text" && e.text.slice(0, 80) === want);
+    for (let i = 0; i < 20 && !seen(); i++) {
+      await this.tailer.poke(sid);
+      if (seen()) return;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+
   private async hookPermission(rec: SessionRecord, p: Json, onClientGone: (fn: () => void) => void): Promise<{ decision?: "allow" | "deny"; message?: string }> {
     const sid = rec.session.id;
     const tool = typeof p.tool_name === "string" ? p.tool_name : "tool";
@@ -584,7 +620,7 @@ export class Bridge implements ConnectionHost {
     this.markPermissionPending(sid, msg.requestId, msg.summary);
     onClientGone(() => this.permissions.terminalTookOver(msg.requestId));
     const o = await outcome;
-    this.markPermissionDone(sid, o);
+    this.markPermissionDone(sid, o, describeTool(tool, input));
     if (o.decision === "allow") return { decision: "allow" };
     if (o.decision === "deny") return { decision: "deny", message: o.message || "Denied from Claude Watch" };
     return {};
@@ -611,9 +647,37 @@ export class Bridge implements ConnectionHost {
       }
       this.store.patch(f.sessionId, { status: "idle", activity: "Idle" });
     }
+    await this.refreshLive();
+  }
+
+  /** Mark sessions that a running Claude Code process (other than our own SDK runs) has open. */
+  private async refreshLive(): Promise<void> {
+    const live = await liveSessions(this.claudeDirPath);
+    let panes: Array<{ pane: string; pid: number }> | null = null;
+    for (const rec of this.store.all()) {
+      const pid = rec.sdkRunning ? null : (live.get(rec.session.id) ?? null);
+      let changed = pid !== rec.livePid;
+      rec.livePid = pid;
+      if (pid && !rec.tmuxPane) {
+        // The pane comes from hook payloads and is lost when the bridge restarts. Find it again:
+        // the pane's own process is claude (`claude-watch run`) or a shell above it.
+        panes ??= await this.tmux.listPanes();
+        const chain = await ancestors(pid, 3);
+        const hit = panes.find((p) => chain.includes(p.pid));
+        if (hit) {
+          rec.tmuxPane = hit.pane;
+          rec.tmuxSocket = null; // default server
+          rec.tmuxAlive = true;
+          changed = true;
+          log.debug(`session ${rec.session.id} found in tmux pane ${hit.pane}`);
+        }
+      }
+      if (changed) this.store.patch(rec.session.id, {});
+    }
   }
 
   async sweep(): Promise<void> {
+    await this.refreshLive();
     const now = Date.now();
     for (const rec of this.store.all()) {
       const s = rec.session;
@@ -838,6 +902,20 @@ function readJson(req: http.IncomingMessage, limit: number): Promise<Json> {
     });
     req.on("error", reject);
   });
+}
+
+/** pid and up to `depth` parent pids. */
+async function ancestors(pid: number, depth: number): Promise<number[]> {
+  const out = [pid];
+  let cur = pid;
+  for (let i = 0; i < depth; i++) {
+    const r = await run("ps", ["-o", "ppid=", "-p", String(cur)]);
+    const pp = Number(r.stdout.trim());
+    if (r.code !== 0 || !Number.isInteger(pp) || pp <= 1) break;
+    out.push(pp);
+    cur = pp;
+  }
+  return out;
 }
 
 function paneRef(rec: SessionRecord): PaneRef | null {
