@@ -202,6 +202,16 @@ test("discovery: transcripts modified in the last 24 h appear as idle sessions",
     const snap = await w.request({ t: "session.subscribe", sessionId: SESSION_ID });
     assert.ok(snap.events.length >= 8 && snap.events.length <= 50);
     assert.ok(snap.events[0].ts <= snap.events.at(-1).ts, "oldest first");
+    // macOS mtimes have sub-millisecond fractions; a real watch parses epoch ms as Long and drops the
+    // whole connection on "1797775526006.8647". Rediscover with such an mtime and check the wire.
+    tb.bridge.store.remove(SESSION_ID);
+    const t = (Date.now() + 5000) / 1000 + 0.0001234;
+    fs.utimesSync(tb.transcript, t, t);
+    await tb.bridge.discover();
+    const list = await w.request({ t: "sessions.list" });
+    const s = list.sessions.find((x: any) => x.id === SESSION_ID);
+    assert.ok(s, "rediscovered");
+    for (const k of ["startedAt", "lastActivityAt"]) assert.ok(Number.isInteger(s[k]), `${k} = ${s[k]}`);
   } finally {
     await tb.bridge.stop();
   }

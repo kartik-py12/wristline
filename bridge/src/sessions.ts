@@ -100,7 +100,7 @@ export class SessionStore extends EventEmitter {
       if (init.cwd && !rec.session.cwd) this.setCwd(rec, init.cwd);
       return rec;
     }
-    const now = init.ts ?? Date.now();
+    const now = Math.floor(init.ts ?? Date.now()); // epoch ms must be integers (the watch parses them as Long)
     rec = {
       session: {
         id,
