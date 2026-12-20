@@ -36,16 +36,42 @@ function flattenContent(c: unknown): string {
   return "";
 }
 
-function resultText(tool: string | undefined, content: unknown, input: Record<string, unknown> | undefined, ok: boolean): string {
+/** "+12 −3" from a Write/Edit toolUseResult (structuredPatch hunks, or the content of a new file). */
+export function diffCounts(r: unknown): string {
+  if (!r || typeof r !== "object") return "";
+  const o = r as J;
+  let add = 0;
+  let del = 0;
+  if (Array.isArray(o.structuredPatch) && o.structuredPatch.length) {
+    for (const h of o.structuredPatch) {
+      for (const l of Array.isArray(h?.lines) ? h.lines : []) {
+        if (typeof l !== "string") continue;
+        if (l.startsWith("+")) add++;
+        else if (l.startsWith("-")) del++;
+      }
+    }
+  } else if (o.type === "create" && typeof o.content === "string") {
+    add = o.content ? o.content.replace(/\n$/, "").split("\n").length : 0;
+  } else return "";
+  return `+${add} \u2212${del}`;
+}
+
+function resultText(tool: string | undefined, content: unknown, input: Record<string, unknown> | undefined, ok: boolean, toolUseResult?: unknown): string {
   const text = flattenContent(content);
   if (ok && tool === "Read") {
     const n = text ? text.split("\n").length : 0;
     return `Read ${n} line${n === 1 ? "" : "s"}${input?.file_path ? ` of ${path.basename(String(input.file_path))}` : ""}`;
   }
   if (ok && (tool === "Edit" || tool === "MultiEdit" || tool === "Write") && input?.file_path) {
-    return `Updated ${path.basename(String(input.file_path))}`;
+    const counts = diffCounts(toolUseResult);
+    return `Updated ${path.basename(String(input.file_path))}${counts ? ` ${counts}` : ""}`;
   }
   return clip(text, 300) || (ok ? "Done" : "Failed");
+}
+
+function taskNotificationText(c: unknown): string | null {
+  const t = typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (x && typeof x === "object" && x.type === "text" ? String(x.text ?? "") : "")).join("") : "";
+  return t.trimStart().startsWith("<task-notification>") ? t : null;
 }
 
 /** Turn a slash-command transcript wrapper into "/cmd args"; null if it is not one. */
@@ -85,7 +111,17 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
   if (typeof obj.gitBranch === "string" && obj.gitBranch && obj.gitBranch !== "HEAD") patch.branch = obj.gitBranch;
   if (obj.type === "custom-title" && typeof obj.customTitle === "string") store.setName(rec, obj.customTitle);
 
-  if (obj.type === "user" && obj.message && !obj.isMeta) {
+  if (obj.type === "user" && obj.message && !obj.isMeta && (obj.origin?.kind === "task-notification" || taskNotificationText(obj.message.content))) {
+    // A background task finished; Claude Code injects this as a user line. Not something the user typed.
+    const raw = taskNotificationText(obj.message.content) ?? "";
+    const summary = /<summary>([\s\S]*?)<\/summary>/.exec(raw)?.[1]?.trim();
+    const status = /<status>([\s\S]*?)<\/status>/.exec(raw)?.[1]?.trim();
+    emit({ ts, kind: "notification", text: clip(summary || `Background task ${status || "finished"}`, 500) });
+  } else if (obj.type === "attachment" && obj.attachment?.type === "queued_command" && (obj.attachment.commandMode ?? "prompt") === "prompt" && typeof obj.attachment.prompt === "string") {
+    // A prompt typed (or sent from the watch) while Claude was mid-turn: recorded only as an attachment.
+    const raw = obj.attachment.prompt;
+    if (!isNoiseUserText(raw) && !raw.startsWith("<task-notification>")) emit({ ts, kind: "user_prompt", text: clip(raw, 500) });
+  } else if (obj.type === "user" && obj.message && !obj.isMeta) {
     const content = obj.message.content;
     const items: J[] = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
     for (const it of items) {
@@ -96,7 +132,12 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
         if (!cmd && isNoiseUserText(raw)) continue;
         if (raw.startsWith("[Request interrupted")) {
           emit({ ts, kind: "status", text: "Interrupted" });
-          if (drive) Object.assign(patch, { status: "waiting_input", activity: "Interrupted" });
+          // No hook fires when the user presses Esc or answers "No" in the terminal, so the transcript
+          // has to end the turn even when hooks are installed.
+          if (live) {
+            Object.assign(patch, { status: "waiting_input", activity: "Interrupted" });
+            store.emit("interrupted", id, ts);
+          }
           continue;
         }
         emit({ ts, kind: "user_prompt", text: clip(cmd ?? raw, 500) });
@@ -116,7 +157,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
         } else if (tool && TODO_TOOLS.has(tool)) {
           // no event for todo bookkeeping results
         } else {
-          emit({ ts, kind: "tool_result", tool: tool ?? "tool", ok, text: resultText(tool, it.content, input, ok) });
+          emit({ ts, kind: "tool_result", tool: tool ?? "tool", ok, text: resultText(tool, it.content, input, ok, obj.toolUseResult ?? obj.tool_use_result) });
         }
         rec.toolInputs.delete(tid);
       }
@@ -150,7 +191,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
           emit({ ts, kind: "todos", text: todoSummary(todos) });
         } else if (!TODO_TOOLS.has(name)) {
           emit({ ts, kind: "tool_use", tool: name, text: describeTool(name, input, 300) });
-          if (live) patch.activity = describeTool(name, input, 60);
+          if (live && !s.pendingPermissionId) patch.activity = describeTool(name, input, 60);
         }
       }
     }
@@ -292,7 +333,10 @@ export class TranscriptTailer {
   /** Force an immediate read (used after hook events so the watch sees text promptly). */
   async poke(sessionId: string): Promise<void> {
     const st = this.tails.get(sessionId);
-    if (st) await this.read(sessionId, st, true, false).catch(() => undefined);
+    if (!st) return;
+    // A poll may be mid-read; wait for it so the caller really sees everything written so far.
+    for (let i = 0; st.busy && i < 50; i++) await new Promise((r) => setTimeout(r, 20));
+    await this.read(sessionId, st, true, false).catch(() => undefined);
   }
 
   private async read(sessionId: string, st: TailState, live: boolean, dropFirstLine: boolean): Promise<void> {
