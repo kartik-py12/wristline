@@ -1,0 +1,76 @@
+[
+  {
+    "name": "pair",
+    "watchPriv": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f",
+    "bridgePriv": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e",
+    "watchPub": "046bf85d5fe84598b10ca6199ec09ccd7d35dcd7195fdd1dc7737a0c67006ef251b952f25eec1deed1fca191838990466357d314adfb7e9760b8d9afc8f39a95ad",
+    "bridgePub": "04039b852db622408abe58a18c0f056631a6ca4b2cfeec198aae25017cad09d4e8e208b616e0dc5775a5d840775d38dafd4676da34100215e8be857bed2ba4ac30",
+    "watchNonce": "00112233445566778899aabbccddeeff",
+    "bridgeNonce": "ffeeddccbbaa99887766554433221100",
+    "secretHex": "3438323137373330",
+    "z": "8ff9d3b60959e96d66f6099897f6a9ef3c905352d6deb18885c22cdcc693b073",
+    "t": "9e7c476dac74561669edf4752ea20cf374ec79fe8312710981ec861c078eda60",
+    "k_w2b": "00c183edf0f909f8dfcd759ad82aa33b4ce6dfe8ded90deb8698a2b437be82e4",
+    "k_b2w": "e5bdf470665f9e3dfdb7e979abba230cfd631bbb40036dedf5639a6cbea297be",
+    "c_w": "d6a5a24e32818b1ccc53072b24c56933e5ecb116574b42427ecbb7e521407241",
+    "c_b": "fa34f5a14e0427ccae348ffea56ba63430f8e8ccc232d00d4d3512d679650dfa",
+    "confirmWatch": "28DNdjV+eozIvAgsZaZhOCCwkYWWn4ddxv/FC/ib1B4=",
+    "confirmBridge": "fmxGroaYtUy//g1cXf6ZNhXMy+D2EH47sLzrp2MQypc=",
+    "w2b": [
+      {
+        "counter": 0,
+        "plaintext": "{\"t\":\"ping\",\"id\":\"w1\"}",
+        "frameHex": "0000000100000000000000002955049ee62db50ef9b5fd7c770b26ab7200c7a6a3561d3b18a3859203440e2ce16734c01ded"
+      },
+      {
+        "counter": 1,
+        "plaintext": "{\"t\":\"sessions.list\",\"id\":\"w2\"}",
+        "frameHex": "000000010000000000000001a83bedc51d3b8ee1a4868f397e990defbfd74daf082e9d1595053edc0008c952f4db5f3729ad87237674efb8754b35"
+      }
+    ],
+    "b2w": [
+      {
+        "counter": 0,
+        "plaintext": "{\"t\":\"paired\",\"deviceId\":\"7c1e5d2a-0000-4000-8000-000000000001\",\"deviceSecret\":\"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=\",\"bridgeId\":\"a1b2c3d4\",\"name\":\"Test Mac\"}",
+        "frameHex": "000000020000000000000000760d15bb0cfa816064a2ce6d45dcf33957333c9555ab03beed9c4e2a70e6da043dc71e2a760c1b801ff20502abf0034b8576a0aabffe523575709512d586565c2009974a42e5088cac96f37cf9600b24d36f0b33045fa1585bdd118607d4482e49ecd84e0876e5e67566f5befcf45c4120f643779716edca88b1902a23a7224f5c5880cdaed4aa73a081bc563c361ec56e8ed6a7af9c9da461280dbf31208d08ce0a987ee8b58aad3ef04f694e08fa28c4b02fa7b665"
+      }
+    ]
+  },
+  {
+    "name": "auth",
+    "watchPriv": "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721",
+    "bridgePriv": "0000000000000000000000000000000000000000000000000000000000000001",
+    "watchPub": "0460fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb67903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299",
+    "bridgePub": "046b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5",
+    "watchNonce": "0102030405060708090a0b0c0d0e0f10",
+    "bridgeNonce": "100f0e0d0c0b0a090807060504030201",
+    "secretHex": "4242424242424242424242424242424242424242424242424242424242424242",
+    "z": "60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6",
+    "t": "e5356c7ebf1dc00cfed5825e6ef5696c9402dff1b37883c1501dc76dc0352e31",
+    "k_w2b": "9fe4c66f67c044ca138e1302e76e35ba7371b8e58aeff1aec95d10775b2d340a",
+    "k_b2w": "f026e30cbcca706bf339dc0907350281e0c1819959edeadb1842a5b9854591a9",
+    "c_w": "012367617f8db00ae5f7911bedb8ed24a9e8576b64ae8f65bb75b5505ad8634c",
+    "c_b": "fcead46310e96d984bca7d3b5612c56514eb566d766b7895e1f9b693277c6234",
+    "confirmWatch": "47V0xiK9EGkZfvBOQ4WgGiqw6imEEzBqR/wt5c4A9bY=",
+    "confirmBridge": "S86rtesmBEOW1439unDGQ4SGbAndj2zhY42WRlwKdYY=",
+    "w2b": [
+      {
+        "counter": 0,
+        "plaintext": "{\"t\":\"ping\",\"id\":\"w1\"}",
+        "frameHex": "000000010000000000000000f90c56ad71a47bd7fbd60c7a0792440635cea3a8a75cf9ec7772b12c12e6b27d4af83aa2d39c"
+      },
+      {
+        "counter": 1,
+        "plaintext": "{\"t\":\"sessions.list\",\"id\":\"w2\"}",
+        "frameHex": "0000000100000000000000016f7d979eef3e2210c14862613e51ec686f13bc7986ff1af1ec422fa31161f11fbc86dd7ccb76515e81f3a4e5605c2f"
+      }
+    ],
+    "b2w": [
+      {
+        "counter": 0,
+        "plaintext": "{\"t\":\"paired\",\"deviceId\":\"7c1e5d2a-0000-4000-8000-000000000001\",\"deviceSecret\":\"QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=\",\"bridgeId\":\"a1b2c3d4\",\"name\":\"Test Mac\"}",
+        "frameHex": "00000002000000000000000058398759fbcd88b8c00b362cf3a04309291702f1a8bbfe4fd8c84c5a0212f2f36a8dbcb86c978d8a2c77aaaafb8a4b28aefbf00109684a6439536bfa81bd5a5d9f88bdc7c2b22b5a6d40a09390c397cff05a0e62e19d33710fdf9b6a6b5fe0c775a42b734485c1e37c8105262cc212c1aae1137527aaa8261ee09623179d54e75e5cf48f913e50e3657ecf91ab7c4a6eff2a76aaf4e97bdc4f2a84f7477c0b77c27ff23f061604173c10b94942360d78303c2b5bdba3"
+      }
+    ]
+  }
+]

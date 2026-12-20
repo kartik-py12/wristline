@@ -1,0 +1,220 @@
+package dev.kartik.claudewatch
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings as AndroidSettings
+import android.util.Log
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.wear.tiles.TileService
+import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
+import dev.kartik.claudewatch.complication.NeedsYouComplicationService
+import dev.kartik.claudewatch.data.SecureStore
+import dev.kartik.claudewatch.data.Settings
+import dev.kartik.claudewatch.data.SettingsRepository
+import dev.kartik.claudewatch.data.TileSnapshot
+import dev.kartik.claudewatch.data.TileSnapshotStore
+import dev.kartik.claudewatch.net.NetworkBinder
+import dev.kartik.claudewatch.net.NsdDiscovery
+import dev.kartik.claudewatch.protocol.ConnState
+import dev.kartik.claudewatch.protocol.Credentials
+import dev.kartik.claudewatch.protocol.SessionStatus
+import dev.kartik.claudewatch.protocol.Signal
+import dev.kartik.claudewatch.protocol.WatchClient
+import dev.kartik.claudewatch.protocol.WatchCore
+import dev.kartik.claudewatch.protocol.WatchState
+import dev.kartik.claudewatch.service.ConnectionService
+import dev.kartik.claudewatch.service.Haptics
+import dev.kartik.claudewatch.service.Notifier
+import dev.kartik.claudewatch.tile.SessionsTileService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * App-wide singletons and the glue between the protocol core and Android: lifecycle-driven
+ * connect/disconnect, haptics, notifications, tile + complication updates.
+ */
+class AppGraph(val context: Context) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    val secureStore = SecureStore(context)
+    val settingsRepo = SettingsRepository(context)
+    val tileStore = TileSnapshotStore(context)
+    val notifier = Notifier(context)
+    val haptics = Haptics(context)
+    val nsd = NsdDiscovery(context)
+    val network: NetworkBinder = NetworkBinder(context) { client.nudge() }
+
+    val client: WatchClient = WatchClient(
+        scope = scope,
+        httpClientFor = { network.clientFor(it) },
+        deviceName = deviceName(context),
+        log = { Log.d("ClaudeWatch", it) },
+    )
+    val core: WatchCore = WatchCore(client, scope)
+
+    private val _credentials = MutableStateFlow(secureStore.load())
+    val credentials: StateFlow<Credentials?> = _credentials.asStateFlow()
+
+    val settings: StateFlow<Settings> = settingsRepo.settings.stateIn(scope, SharingStarted.Eagerly, Settings())
+
+    private val _foreground = MutableStateFlow(false)
+    val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
+
+    fun start() {
+        notifier.createChannels()
+
+        scope.launch { settings.collect { haptics.enabled = it.haptics } }
+        scope.launch { core.signals.collect(::onSignal) }
+        scope.launch { observeTile() }
+        scope.launch {
+            // Permission requests whose deadline passed have gone back to the terminal.
+            while (true) {
+                delay(5_000)
+                core.store.expirePermissions(System.currentTimeMillis())
+            }
+        }
+
+        // Main thread: lifecycle observers must be added there.
+        ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                _foreground.value = true
+                connectIfPaired()
+                client.nudge()
+                if (_credentials.value != null && settings.value.stayConnected) ConnectionService.start(context)
+            }
+
+            override fun onStop(owner: LifecycleOwner) {
+                _foreground.value = false
+                if (!settings.value.stayConnected) {
+                    client.disconnect()
+                    network.releaseWifi(NetworkBinder.HOLDER_CONNECTION)
+                    ConnectionService.stop(context)
+                }
+            }
+        })
+    }
+
+    // Ref-counted session subscriptions, so moving between the detail and feed screens (both of
+    // which watch the same session) never unsubscribes in the middle of a navigation transition.
+    private val subCounts = HashMap<String, Int>()
+
+    /** Starts watching a session's event stream; call the returned function to stop. */
+    fun watchSession(sessionId: String): () -> Unit {
+        val first = synchronized(subCounts) {
+            val n = (subCounts[sessionId] ?: 0) + 1
+            subCounts[sessionId] = n
+            n == 1
+        }
+        if (first) scope.launch { core.subscribe(sessionId) }
+        return {
+            scope.launch {
+                delay(1_500)
+                val last = synchronized(subCounts) {
+                    val n = (subCounts[sessionId] ?: 1) - 1
+                    if (n <= 0) subCounts.remove(sessionId) else subCounts[sessionId] = n
+                    n <= 0
+                }
+                if (last) core.unsubscribe(sessionId)
+            }
+        }
+    }
+
+    fun connectIfPaired() {
+        _credentials.value?.let { client.connect(it) }
+    }
+
+    /** Called by the pairing flow once the Mac has issued credentials. */
+    fun onPaired(creds: Credentials) {
+        secureStore.save(creds)
+        _credentials.value = creds
+        if (_foreground.value && settings.value.stayConnected) ConnectionService.start(context)
+    }
+
+    fun unpair() {
+        client.disconnect()
+        network.releaseWifi(NetworkBinder.HOLDER_CONNECTION)
+        core.clear()
+        secureStore.clear()
+        _credentials.value = null
+        ConnectionService.stop(context)
+    }
+
+    private suspend fun onSignal(signal: Signal) {
+        when (signal) {
+            is Signal.PermissionAsked -> {
+                haptics.permissionRequest()
+                notifier.showPermission(signal.request)
+                if (_foreground.value) withContext(Dispatchers.Main) {
+                    context.startActivity(PermissionActivity.intent(context, signal.request.requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            is Signal.PermissionGone -> notifier.cancelPermission(signal.requestId)
+            is Signal.NeedsInput -> {
+                haptics.needsInput()
+                if (!_foreground.value) notifier.showSessionUpdate(signal.session, needsInput = true)
+            }
+            is Signal.Done -> {
+                haptics.done()
+                if (!_foreground.value) notifier.showSessionUpdate(signal.session, needsInput = false)
+            }
+        }
+    }
+
+    @OptIn(FlowPreview::class)
+    private suspend fun observeTile() {
+        combine(core.state, client.state, credentials) { st, conn, creds -> snapshot(st, conn, creds) }
+            .distinctUntilChanged()
+            .debounce(750)
+            .collect { snap ->
+                if (tileStore.write(snap)) {
+                    runCatching { TileService.getUpdater(context).requestUpdate(SessionsTileService::class.java) }
+                    runCatching {
+                        ComplicationDataSourceUpdateRequester
+                            .create(context, ComponentName(context, NeedsYouComplicationService::class.java))
+                            .requestUpdateAll()
+                    }
+                }
+            }
+    }
+
+    private fun snapshot(st: WatchState, conn: ConnState, creds: Credentials?): TileSnapshot {
+        val c = st.counts
+        val connected = conn is ConnState.Connected
+        val top = st.sortedSessions.firstOrNull()
+        val headline = when {
+            creds == null -> "Open to pair with your Mac"
+            !connected && st.sessions.isEmpty() -> "Not connected to ${creds.bridgeName}"
+            top == null -> "No sessions running"
+            top.state == SessionStatus.NEEDS_PERMISSION -> "${top.displayName} is waiting for your approval"
+            top.state == SessionStatus.WAITING_INPUT -> "${top.displayName} is waiting for your reply"
+            top.state == SessionStatus.WORKING -> "${top.displayName}: ${top.activity ?: "working"}"
+            else -> "All quiet"
+        }
+        return TileSnapshot(c.working, c.needsYou, c.done, headline.take(80), connected, creds != null)
+    }
+
+    companion object {
+        fun get(context: Context): AppGraph = (context.applicationContext as ClaudeWatchApp).graph
+
+        private fun deviceName(context: Context): String =
+            AndroidSettings.Global.getString(context.contentResolver, AndroidSettings.Global.DEVICE_NAME)
+                ?.takeIf { it.isNotBlank() } ?: Build.MODEL
+    }
+}

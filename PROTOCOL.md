@@ -1,0 +1,148 @@
+# Claude Watch protocol v1
+
+Shared contract between the Mac bridge (`bridge/`) and the Wear OS app (`wear/`).
+Both sides MUST follow this file exactly. If something is ambiguous, pick the simplest
+reading and note it in your part's README.
+
+## 1. Transport and discovery
+
+- Bridge listens on `0.0.0.0:47821`, WebSocket path `/v1`. Plain `ws://`; everything after
+  the handshake is encrypted at the application layer (section 3), so TLS is not needed.
+- mDNS / DNS-SD: service type `_claudewatch._tcp`, port 47821, TXT records:
+  `v=1`, `id=<bridgeId, 8 hex chars>`, `name=<Mac display name>`.
+- Fallback: the watch lets the user type `host:port` (for Tailscale, use the Mac's
+  Tailscale IP or MagicDNS name; same protocol, nothing else changes).
+- Bridge also listens on `127.0.0.1:47822` (HTTP, localhost only) for Claude Code hooks.
+  Never bind the hook port to anything but loopback.
+
+## 2. Handshake (plaintext JSON text frames)
+
+All binary values are standard base64 (with padding). Curve is NIST P-256 (secp256r1);
+public keys are the 65-byte uncompressed point `0x04||X||Y`.
+
+1. Watch -> bridge:
+   `{"t":"hello","v":1,"mode":"pair"|"auth","deviceId":"<only in auth>","deviceName":"Galaxy Watch7","pub":"<b64 65B>","nonce":"<b64 16B>"}`
+2. Bridge -> watch:
+   `{"t":"hello","v":1,"bridgeId":"<8 hex>","name":"<Mac name>","pub":"<b64 65B>","nonce":"<b64 16B>"}`
+3. Both compute:
+   - `Z` = ECDH(P-256) shared secret, 32 bytes (the X coordinate).
+   - `T` = SHA-256( "cw1" || watchPub || bridgePub || watchNonce || bridgeNonce )  (raw bytes concatenated, "cw1" as ASCII)
+   - `S` = pair mode: ASCII bytes of the 8-digit pairing code (digits only, no spaces).
+           auth mode: the 32-byte deviceSecret issued at pairing.
+   - HKDF-SHA256 per RFC 5869 with `salt = SHA-256(S)`, `ikm = Z || T`, L = 32, and these `info` labels (ASCII):
+     - `k_w2b` = info "cw1 w2b"   (watch -> bridge AES key)
+     - `k_b2w` = info "cw1 b2w"   (bridge -> watch AES key)
+     - `c_w`   = info "cw1 confirm watch"
+     - `c_b`   = info "cw1 confirm bridge"
+4. Watch -> bridge: `{"t":"confirm","mac":"<b64 HMAC-SHA256(c_w, T)>"}`
+5. Bridge verifies in constant time.
+   - Wrong: send `{"t":"error","code":"bad_code"|"bad_device","message":"..."}` and close.
+   - Right: send `{"t":"confirm","mac":"<b64 HMAC-SHA256(c_b, T)>"}`. Watch verifies; on mismatch it closes and shows an error.
+6. From here on, every frame both ways is an encrypted binary frame (section 3).
+   Pair mode: the bridge's FIRST encrypted message is
+   `{"t":"paired","deviceId":"<uuid>","deviceSecret":"<b64 32B random>","bridgeId":"...","name":"..."}`.
+   The watch stores deviceId + deviceSecret + bridgeId + last host (encrypted at rest, Android Keystore).
+
+### Pairing UX (the code is shown on the WATCH and typed on the MAC)
+
+- User runs `claude-watch pair` on the Mac. It opens a pairing window (5 minutes) and prints
+  "Open Claude Watch on your watch, pick this Mac, then type the code it shows:".
+- Watch generates the 8-digit code with a CSPRNG, shows it as `4821 7730`, connects in `pair` mode
+  and sends `hello` then `confirm` immediately.
+- The bridge holds the pair connection (no reply to confirm yet) until the user types the code in
+  the terminal, then derives keys with the typed code and verifies the watch's confirm.
+- Outside a pairing window, pair-mode hellos get `{"t":"error","code":"not_pairing"}`.
+- 3 wrong codes in one window close the window. A code is single use.
+- Passive sniffers learn nothing (ECDH). An active attacker gets one online guess per attempt,
+  capped at 3 per window, against a 10^8 code space.
+
+## 3. Encrypted frames
+
+- WebSocket BINARY frame = `nonce(12) || AES-256-GCM ciphertext || tag(16)`, no AAD.
+- nonce = 4-byte direction prefix (`00 00 00 01` watch->bridge, `00 00 00 02` bridge->watch)
+  || 8-byte big-endian counter, starting at 0 for each direction, +1 per frame.
+- Receiver rejects any frame whose counter is not exactly last+1 (close connection).
+- Plaintext = UTF-8 JSON object with a `"t"` type field. Requests that expect a response carry
+  `"id"` (string); the response echoes it.
+- Keepalive: watch sends `ping` every 20 s; bridge answers `pong`. Either side closes after 60 s silence.
+
+## 4. Messages (inside encryption)
+
+### Watch -> bridge
+| t | fields | reply |
+|---|---|---|
+| `ping` | `id` | `pong` |
+| `sessions.list` | `id` | `sessions` |
+| `session.subscribe` | `id, sessionId` | `session.snapshot`, then `session.event` stream |
+| `session.unsubscribe` | `sessionId` | none |
+| `prompt.send` | `id, sessionId, text` | `ack {id, ok, via:"tmux"|"sdk", error?}` |
+| `session.interrupt` | `id, sessionId` | `ack` (sends Esc via tmux; `ok:false` if not tmux) |
+| `permission.respond` | `id, requestId, decision:"allow"|"deny", message?` | `ack` |
+| `stt.start` | `id, streamId, sampleRate:16000, encoding:"linear16", channels:1, language?` | `ack` |
+| `stt.audio` | `streamId, data:<b64 PCM16LE>` (~100 ms chunks) | none |
+| `stt.stop` | `streamId` | final `stt.result` then `stt.end` |
+
+### Bridge -> watch
+| t | fields |
+|---|---|
+| `pong` | `id` |
+| `sessions` | `id, sessions: Session[]` |
+| `session.snapshot` | `id, session: Session, events: Event[]` (last 50, oldest first) |
+| `session.event` | `sessionId, event: Event` |
+| `session.updated` | `session: Session` (broadcast to every client on any change; drives list + tile) |
+| `session.removed` | `sessionId` |
+| `permission.request` | `requestId, sessionId, sessionName, tool, summary, detail, expiresAt` (broadcast; watch vibrates) |
+| `permission.resolved` | `requestId, decision:"allow"|"deny"|"timeout", by:"watch"|"terminal"|"timeout"` |
+| `ack` | `id, ok, via?, error?` |
+| `stt.result` | `streamId, text, isFinal` |
+| `stt.end` | `streamId` |
+| `error` | `code, message, id?` |
+
+### Session
+```json
+{
+  "id": "claude session_id",
+  "name": "pulse-api",            // basename of cwd unless the user renamed it
+  "cwd": "/Users/k/code/pulse-api",
+  "branch": "feat/auth",           // git branch if known, else null
+  "status": "working" | "needs_permission" | "waiting_input" | "idle" | "ended",
+  "startedAt": 1766216400000,       // epoch ms
+  "lastActivityAt": 1766217000000,
+  "activity": "Running npm test",  // one line, <= 60 chars, what it is doing right now
+  "lastMessage": "Tests pass. I'll commit next.",  // last assistant text, <= 280 chars
+  "todos": [{"content":"Add login route","status":"completed"|"in_progress"|"pending"}],
+  "pendingPermissionId": null,
+  "controllable": {"tmux": true, "sdk": true},
+  "model": "opus"                  // if known
+}
+```
+
+### Event
+```json
+{"ts": 1766217000000,
+ "kind": "user_prompt"|"assistant_text"|"tool_use"|"tool_result"|"permission"|"todos"|"status"|"notification"|"stop"|"error",
+ "text": "<= 500 chars, human readable",
+ "tool": "Bash",          // tool events only
+ "ok": true}              // tool_result only
+```
+
+## 5. Claude Code integration (bridge only)
+
+- Hooks: `claude-watch install-hooks` adds hook entries to `~/.claude/settings.json`
+  (backs up first, prints a diff, asks y/N). Each hook runs `claude-watch hook <Event>` which reads
+  the hook JSON on stdin, adds `$TMUX_PANE` if set, POSTs it to `127.0.0.1:47822/hook`, and exits 0
+  fast if the bridge is down so Claude Code is never slowed or broken.
+- Rich progress comes from tailing the session's `transcript_path` JSONL.
+- Permission approval from the watch goes through the permission hook: the hook call blocks
+  (up to a timeout, default 120 s) waiting for the watch's decision, and falls back to the normal
+  terminal prompt on timeout or when no watch is connected.
+- Sending prompts:
+  - `tmux`: if the session runs inside tmux (hook payload has TMUX_PANE), use
+    `tmux send-keys -t <pane> -l <text>` then `Enter`. `claude-watch run [args]` is a wrapper that
+    starts `claude` inside a new tmux session so every session is steerable.
+  - `sdk`: otherwise, for an idle or ended session, resume it headless with the Claude Agent SDK
+    (`resume: sessionId`), routing `canUseTool` to the watch as `permission.request`.
+- Deepgram: the API key lives only on the Mac (`DEEPGRAM_API_KEY` env or macOS Keychain item
+  `claude-watch-deepgram`). The bridge opens `wss://api.deepgram.com/v1/listen` per `stt.start`
+  with `encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&model=nova-3`
+  and relays results as `stt.result`.

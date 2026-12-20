@@ -1,0 +1,83 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Bridge, type BridgeOptions } from "../src/bridge.js";
+import { request } from "../src/control.js";
+import { readControlToken } from "../src/state.js";
+import { setQuiet } from "../src/log.js";
+
+setQuiet(process.env.CLAUDE_WATCH_TEST_VERBOSE !== "1");
+
+export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+export const FIXTURES = path.join(ROOT, "test", "fixtures");
+export const CLI = path.join(ROOT, "dist", "src", "cli.js");
+export const SESSION_ID = "0b6f0d2e-5a7c-4c1e-9d55-2f3a8c1e7b90";
+
+export function tmpDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `cw-${prefix}-`));
+}
+
+/** A fake ~/.claude with the fixture transcript under projects/. Returns {claudeDir, transcript}. */
+export function makeClaudeDir(withTranscript = true): { claudeDir: string; transcript: string } {
+  const claudeDir = tmpDir("claude");
+  const proj = path.join(claudeDir, "projects", "-Users-k-code-pulse-api");
+  fs.mkdirSync(proj, { recursive: true });
+  const transcript = path.join(proj, `${SESSION_ID}.jsonl`);
+  if (withTranscript) fs.copyFileSync(path.join(FIXTURES, "transcript.jsonl"), transcript);
+  return { claudeDir, transcript };
+}
+
+export function hookFixture(event: string, transcript: string, extra: Record<string, unknown> = {}): Record<string, any> {
+  const raw = fs.readFileSync(path.join(FIXTURES, `hook-${event}.json`), "utf8").replace("__TRANSCRIPT__", transcript);
+  return { ...JSON.parse(raw), ...extra };
+}
+
+export interface TestBridge {
+  bridge: Bridge;
+  stateDir: string;
+  claudeDir: string;
+  transcript: string;
+  url: string;
+  ctl: (method: "GET" | "POST", p: string, body?: unknown, timeoutMs?: number) => Promise<any>;
+}
+
+export async function startBridge(opts: Partial<BridgeOptions> & { withTranscript?: boolean } = {}): Promise<TestBridge> {
+  const stateDir = tmpDir("state");
+  const { claudeDir, transcript } = makeClaudeDir(opts.withTranscript ?? false);
+  const bridge = new Bridge({
+    wsHost: "127.0.0.1",
+    wsPort: 0,
+    hookPort: 0,
+    stateDir,
+    claudeDir,
+    name: "Test Mac",
+    mdns: false,
+    sdk: false,
+    coalesceMs: 20,
+    tailIntervalMs: 50,
+    ...opts,
+  });
+  await bridge.start();
+  const token = readControlToken(stateDir);
+  return {
+    bridge,
+    stateDir,
+    claudeDir,
+    transcript,
+    url: `ws://127.0.0.1:${bridge.wsPort}/v1`,
+    ctl: (method, p, body, timeoutMs) => request(method, p, body, { port: bridge.hookPort, token, timeoutMs }),
+  };
+}
+
+export async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 5000, label = "condition"): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timeout waiting for ${label}`);
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

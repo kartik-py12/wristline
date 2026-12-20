@@ -1,0 +1,845 @@
+/**
+ * The bridge: WebSocket server for watches, localhost HTTP for hooks and the CLI,
+ * session tracking, prompt delivery, permissions and the Deepgram proxy.
+ */
+import crypto from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebSocketServer } from "ws";
+import {
+  claudeDir as defaultClaudeDir,
+  hookPort as defaultHookPort,
+  PAIR_WINDOW_MS,
+  MAX_WRONG_CODES,
+  permissionTimeoutS,
+  stateDir as defaultStateDir,
+  WS_PATH,
+  wsPort as defaultWsPort,
+} from "./config.js";
+import { WatchConnection, type ConnectionHost, type PairResult } from "./connection.js";
+import { getDeepgramKey, NO_KEY_ERROR, SttStream } from "./deepgram.js";
+import { findRecentTranscripts } from "./discovery.js";
+import { gitBranch } from "./git.js";
+import { log } from "./log.js";
+import { advertise, macDisplayName, type Advertisement } from "./mdns.js";
+import { PermissionManager, type PermissionOutcome } from "./permissions.js";
+import { RateLimiter } from "./ratelimit.js";
+import { loadSdkRunner, type SdkLoader, type SdkRunner } from "./sdk.js";
+import { SessionStore, type Session, type SessionRecord, type WatchEvent } from "./sessions.js";
+import { createControlToken, loadState, saveState, type BridgeState, type PairedDevice } from "./state.js";
+import { clip, describeTool, shortModel } from "./text.js";
+import { Tmux, validSocket, type PaneRef } from "./tmux.js";
+import { TranscriptTailer } from "./transcript.js";
+
+export interface BridgeOptions {
+  wsHost?: string;
+  wsPort?: number;
+  hookPort?: number;
+  stateDir?: string;
+  claudeDir?: string;
+  name?: string;
+  permissionTimeoutS?: number;
+  mdns?: boolean;
+  sdk?: boolean;
+  sdkLoader?: SdkLoader;
+  discover?: boolean;
+  tmux?: Tmux;
+  coalesceMs?: number;
+  tailIntervalMs?: number;
+}
+
+interface PairWindow {
+  expiresAt: number;
+  wrong: number;
+  pending: WatchConnection | null;
+  timer: NodeJS.Timeout;
+}
+
+const MAX_PREAUTH = 8;
+const MAX_PREAUTH_PER_IP = 3;
+const MAX_PROMPT = 4000;
+const DISCOVER_MAX_AGE_MS = 24 * 3600_000;
+
+type Json = Record<string, any>;
+
+export class Bridge implements ConnectionHost {
+  readonly store: SessionStore;
+  readonly permissions = new PermissionManager();
+  readonly tmux: Tmux;
+  private tailer: TranscriptTailer;
+  private state!: BridgeState;
+  private token = "";
+  private sdk!: SdkRunner;
+  private conns = new Set<WatchConnection>();
+  private stt = new Map<WatchConnection, Map<string, SttStream>>();
+  private pair: PairWindow | null = null;
+  private limiter = new RateLimiter();
+  private http: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private ad: Advertisement | null = null;
+  private timers: NodeJS.Timeout[] = [];
+  private startedAt = Date.now();
+  private lastStopTs = new Map<string, number>();
+  private removedAt = new Map<string, number>();
+  name = "Mac";
+  wsPort = 0;
+  hookPort = 0;
+
+  constructor(private opts: BridgeOptions = {}) {
+    this.store = new SessionStore(opts.coalesceMs ?? 150);
+    this.tailer = new TranscriptTailer(this.store, opts.tailIntervalMs ?? 500);
+    this.tmux = opts.tmux ?? new Tmux();
+  }
+
+  get bridgeId(): string {
+    return this.state.bridgeId;
+  }
+
+  private get stateDirPath(): string {
+    return this.opts.stateDir ?? defaultStateDir();
+  }
+
+  private get claudeDirPath(): string {
+    return this.opts.claudeDir ?? defaultClaudeDir();
+  }
+
+  private get permTimeoutMs(): number {
+    return (this.opts.permissionTimeoutS ?? permissionTimeoutS()) * 1000;
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  async start(): Promise<void> {
+    this.state = loadState(this.stateDirPath);
+    this.token = createControlToken(this.stateDirPath);
+    this.name = this.opts.name ?? (await macDisplayName());
+    this.sdk = await loadSdkRunner(this.opts.sdk !== false, this.opts.sdkLoader);
+    this.store.sdkAvailable = this.sdk.available;
+
+    this.store.on("updated", (s: Session) => this.broadcast({ t: "session.updated", session: s }));
+    this.store.on("event", (sessionId: string, event: WatchEvent) => {
+      for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
+    });
+    this.store.on("removed", (sessionId: string) => {
+      this.tailer.untrack(sessionId);
+      this.lastStopTs.delete(sessionId);
+      this.removedAt.set(sessionId, Date.now());
+      for (const c of this.conns) c.subs.delete(sessionId);
+      this.broadcast({ t: "session.removed", sessionId });
+    });
+    this.permissions.on("request", (msg) => this.broadcast(msg));
+    this.permissions.on("resolved", (r: { requestId: string; sessionId: string; decision: string; by: string }) => {
+      this.broadcast({ t: "permission.resolved", requestId: r.requestId, decision: r.decision, by: r.by });
+      if (r.by === "terminal") {
+        const rec = this.store.get(r.sessionId);
+        if (rec) this.store.addEvent(r.sessionId, { ts: Date.now(), kind: "permission", text: r.decision === "allow" ? "Allowed in terminal" : "Answered in terminal" });
+      }
+    });
+
+    await this.listenHttp();
+    await this.listenWs();
+    this.tailer.start();
+
+    if (this.opts.discover !== false) {
+      await this.discover();
+      this.every(60_000, () => void this.discover());
+    }
+    this.every(15_000, () => void this.sweep());
+    if (this.opts.mdns !== false) this.ad = await advertise(this.wsPort, this.state.bridgeId, this.name);
+    log.info(`Bridge ${this.state.bridgeId} "${this.name}" listening: watches on 0.0.0.0:${this.wsPort}${WS_PATH}, hooks on 127.0.0.1:${this.hookPort}`);
+  }
+
+  async stop(): Promise<void> {
+    for (const t of this.timers) clearInterval(t);
+    this.timers = [];
+    this.ad?.stop();
+    this.closePairWindow("bridge stopping");
+    for (const c of [...this.conns]) c.close(1001, "bridge stopping");
+    this.permissions.close();
+    this.tailer.stop();
+    this.store.close();
+    await new Promise<void>((r) => (this.wss ? this.wss.close(() => r()) : r()));
+    await new Promise<void>((r) => {
+      if (!this.http) return r();
+      this.http.closeAllConnections?.();
+      this.http.close(() => r());
+    });
+  }
+
+  private every(ms: number, fn: () => void): void {
+    const t = setInterval(fn, ms);
+    t.unref?.();
+    this.timers.push(t);
+  }
+
+  // ---------------------------------------------------------------- WebSocket side
+
+  private listenWs(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const wss = new WebSocketServer({
+        host: this.opts.wsHost ?? "0.0.0.0",
+        port: this.opts.wsPort ?? defaultWsPort(),
+        path: WS_PATH,
+        maxPayload: 512 * 1024,
+        perMessageDeflate: false,
+        verifyClient: (info, cb) => {
+          const ip = info.req.socket.remoteAddress ?? "?";
+          if (this.limiter.isBlocked(ip)) return cb(false, 429, "Too many failed attempts");
+          const pre = [...this.conns].filter((c) => !c.isOpen);
+          if (pre.length >= MAX_PREAUTH || pre.filter((c) => c.ip === ip).length >= MAX_PREAUTH_PER_IP) return cb(false, 503, "Busy");
+          cb(true);
+        },
+      });
+      wss.once("error", reject);
+      wss.once("listening", () => {
+        wss.off("error", reject);
+        wss.on("error", (e) => log.error("WebSocket server error:", e.message));
+        this.wsPort = (wss.address() as AddressInfo).port;
+        resolve();
+      });
+      wss.on("connection", (ws, req) => {
+        const ip = req.socket.remoteAddress ?? "?";
+        const conn = new WatchConnection(ws, ip, this);
+        this.conns.add(conn);
+      });
+      this.wss = wss;
+    });
+  }
+
+  findDevice(deviceId: string): PairedDevice | undefined {
+    return this.state.devices.find((d) => d.deviceId === deviceId);
+  }
+
+  pairingOpen(): boolean {
+    return !!this.pair && Date.now() < this.pair.expiresAt;
+  }
+
+  claimPairSlot(conn: WatchConnection): boolean {
+    if (!this.pair || this.pair.pending) return false;
+    this.pair.pending = conn;
+    log.info(`Pairing: "${conn.deviceName}" connected from ${conn.ip}; waiting for the code to be typed on the Mac`);
+    return true;
+  }
+
+  releasePairSlot(conn: WatchConnection): void {
+    if (this.pair?.pending === conn) this.pair.pending = null;
+  }
+
+  registerDevice(dev: PairedDevice): void {
+    this.state.devices.push(dev);
+    saveState(this.state, this.stateDirPath);
+    log.info(`Paired "${dev.deviceName}" (${dev.deviceId})`);
+  }
+
+  touchDevice(deviceId: string): void {
+    const d = this.findDevice(deviceId);
+    if (!d) return;
+    d.lastSeenAt = Date.now();
+    try {
+      saveState(this.state, this.stateDirPath);
+    } catch (e) {
+      log.warn("could not save state:", (e as Error).message);
+    }
+  }
+
+  handshakeFailed(ip: string): void {
+    this.limiter.fail(ip);
+  }
+
+  authenticated(conn: WatchConnection): void {
+    log.info(`Watch connected: ${conn.label()}`);
+    for (const p of this.permissions.list()) conn.send(p as unknown as Json);
+  }
+
+  closed(conn: WatchConnection): void {
+    this.conns.delete(conn);
+    const streams = this.stt.get(conn);
+    if (streams) for (const s of streams.values()) s.abort();
+    this.stt.delete(conn);
+    if (conn.deviceId) log.info(`Watch disconnected: ${conn.label()}`);
+  }
+
+  private openConns(): WatchConnection[] {
+    return [...this.conns].filter((c) => c.isOpen);
+  }
+
+  private broadcast(msg: Json): void {
+    for (const c of this.conns) if (c.isOpen) c.send(msg);
+  }
+
+  message(conn: WatchConnection, m: Json): void {
+    const id = typeof m.id === "string" ? m.id : undefined;
+    switch (m.t) {
+      case "ping":
+        conn.send({ t: "pong", id });
+        return;
+      case "sessions.list":
+        conn.send({ t: "sessions", id, sessions: this.store.list() });
+        return;
+      case "session.subscribe": {
+        const rec = typeof m.sessionId === "string" ? this.store.get(m.sessionId) : undefined;
+        if (!rec) {
+          conn.send({ t: "error", code: "unknown_session", message: "No such session", id });
+          return;
+        }
+        conn.subs.add(rec.session.id);
+        conn.send({ t: "session.snapshot", id, session: rec.session, events: this.store.snapshotEvents(rec.session.id) });
+        void this.tailer.poke(rec.session.id);
+        return;
+      }
+      case "session.unsubscribe":
+        if (typeof m.sessionId === "string") conn.subs.delete(m.sessionId);
+        return;
+      case "prompt.send":
+        void this.sendPrompt(m.sessionId, m.text).then((r) => conn.send({ t: "ack", id, ...r }));
+        return;
+      case "session.interrupt":
+        void this.interrupt(m.sessionId).then((r) => conn.send({ t: "ack", id, ...r }));
+        return;
+      case "permission.respond": {
+        const decision = m.decision === "allow" ? "allow" : m.decision === "deny" ? "deny" : null;
+        if (!decision || typeof m.requestId !== "string") {
+          conn.send({ t: "ack", id, ok: false, error: "decision must be allow or deny" });
+          return;
+        }
+        const ok = this.permissions.respond(m.requestId, decision, typeof m.message === "string" ? m.message.slice(0, 500) : undefined);
+        conn.send({ t: "ack", id, ok, ...(ok ? {} : { error: "This request was already answered or expired" }) });
+        return;
+      }
+      case "stt.start":
+        void this.sttStart(conn, m).then((r) => conn.send({ t: "ack", id, ...r }));
+        return;
+      case "stt.audio": {
+        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
+        if (s && typeof m.data === "string" && m.data.length <= 256 * 1024) s.audio(Buffer.from(m.data, "base64"));
+        return;
+      }
+      case "stt.stop": {
+        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
+        if (s) s.stop();
+        else if (typeof m.streamId === "string") conn.send({ t: "stt.end", streamId: m.streamId });
+        return;
+      }
+      default:
+        conn.send({ t: "error", code: "unknown_type", message: `Unknown message type ${String(m.t).slice(0, 40)}`, id });
+    }
+  }
+
+  // ---------------------------------------------------------------- prompts
+
+  async sendPrompt(sessionId: unknown, text: unknown): Promise<{ ok: boolean; via?: "tmux" | "sdk"; error?: string }> {
+    const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
+    if (!rec) return { ok: false, error: "Unknown session" };
+    if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Empty prompt" };
+    if (text.length > MAX_PROMPT) return { ok: false, error: `Prompt too long (max ${MAX_PROMPT} chars)` };
+    const ref = paneRef(rec);
+    if (ref && (await this.tmux.paneAlive(ref))) {
+      if (rec.session.status === "needs_permission") {
+        // Typing (and Enter) into a pending terminal permission dialog could answer it.
+        return { ok: false, via: "tmux", error: "Session is waiting for a permission answer; answer that first" };
+      }
+      try {
+        await this.tmux.sendPrompt(ref, text);
+        if (!rec.transcriptPath) this.store.addEvent(rec.session.id, { ts: Date.now(), kind: "user_prompt", text: clip(text, 500) });
+        return { ok: true, via: "tmux" };
+      } catch (e) {
+        return { ok: false, via: "tmux", error: (e as Error).message };
+      }
+    }
+    if (rec.tmuxPane) {
+      rec.tmuxAlive = false;
+      this.store.patch(rec.session.id, {});
+    }
+    const st = rec.session.status;
+    if (this.sdk.available && (st === "idle" || st === "ended") && !rec.sdkRunning) {
+      this.runSdk(rec, text);
+      return { ok: true, via: "sdk" };
+    }
+    if (!this.sdk.available) return { ok: false, error: "Session is not in tmux (start it with `claude-watch run`) and SDK delivery is unavailable" };
+    if (rec.sdkRunning) return { ok: false, via: "sdk", error: "A headless run is already in progress for this session" };
+    return { ok: false, error: "Session is open in a terminal outside tmux; it can't be typed into. Start sessions with `claude-watch run`, or wait until it is idle." };
+  }
+
+  private runSdk(rec: SessionRecord, text: string): void {
+    const id = rec.session.id;
+    rec.sdkRunning = true;
+    this.store.patch(id, { status: "working", activity: "Running headless (from watch)", lastActivityAt: Date.now() });
+    if (!rec.transcriptPath) this.store.addEvent(id, { ts: Date.now(), kind: "user_prompt", text: clip(text, 500) });
+    this.sdk.send({
+      sessionId: id,
+      cwd: rec.session.cwd,
+      text,
+      ask: (tool, input, signal) => this.askWatch(id, tool, input, signal),
+      onDone: (err) => {
+        rec.sdkRunning = false;
+        if (err) this.store.addEvent(id, { ts: Date.now(), kind: "error", text: clip(`Headless run failed: ${err.message}`, 500) });
+        void this.tailer.poke(id);
+        this.store.patch(id, { status: "idle", activity: err ? "Headless run failed" : "Idle", lastActivityAt: Date.now() });
+      },
+    });
+  }
+
+  /** canUseTool for SDK runs: ask the watch, deny on timeout or when no watch is connected. */
+  private async askWatch(sessionId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<{ allow: boolean; message?: string }> {
+    if (!this.openConns().length) return { allow: false, message: "No watch connected to approve this" };
+    const rec = this.store.get(sessionId);
+    const { msg, outcome } = this.permissions.create({ sessionId, sessionName: rec?.session.name ?? sessionId, tool, input, timeoutMs: this.permTimeoutMs });
+    this.markPermissionPending(sessionId, msg.requestId, msg.summary);
+    const onAbort = () => this.permissions.terminalTookOver(msg.requestId);
+    signal.addEventListener?.("abort", onAbort, { once: true });
+    const o = await outcome;
+    signal.removeEventListener?.("abort", onAbort);
+    this.markPermissionDone(sessionId, o);
+    return o.decision === "allow" ? { allow: true } : { allow: false, message: o.message || (o.decision === "timeout" ? "No answer from watch" : "Denied from Claude Watch") };
+  }
+
+  private markPermissionPending(sessionId: string, requestId: string, summary: string): void {
+    this.store.patch(sessionId, { status: "needs_permission", pendingPermissionId: requestId, activity: clip(`Needs OK: ${summary}`, 60), lastActivityAt: Date.now() });
+    this.store.addEvent(sessionId, { ts: Date.now(), kind: "permission", text: `Asks: ${summary}` });
+  }
+
+  private markPermissionDone(sessionId: string, o: PermissionOutcome): void {
+    const rec = this.store.get(sessionId);
+    if (!rec) return;
+    const text =
+      o.decision === "allow" ? "Allowed from watch" : o.decision === "deny" ? "Denied from watch" : o.decision === "timeout" ? "No answer from watch; asking in terminal" : "Answered in terminal";
+    if (o.decision !== "cancelled") this.store.addEvent(sessionId, { ts: Date.now(), kind: "permission", text });
+    const patch: Partial<Session> = { pendingPermissionId: null, lastActivityAt: Date.now() };
+    if (o.decision === "timeout") patch.activity = "Waiting for permission in terminal";
+    else if (rec.session.status === "needs_permission") patch.status = "working";
+    this.store.patch(sessionId, patch);
+  }
+
+  async interrupt(sessionId: unknown): Promise<{ ok: boolean; via?: "tmux"; error?: string }> {
+    const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
+    if (!rec) return { ok: false, error: "Unknown session" };
+    const ref = paneRef(rec);
+    if (!ref || !(await this.tmux.paneAlive(ref))) return { ok: false, error: "Session is not running in tmux" };
+    try {
+      await this.tmux.sendEscape(ref);
+      return { ok: true, via: "tmux" };
+    } catch (e) {
+      return { ok: false, via: "tmux", error: (e as Error).message };
+    }
+  }
+
+  // ---------------------------------------------------------------- speech to text
+
+  private async sttStart(conn: WatchConnection, m: Json): Promise<{ ok: boolean; error?: string }> {
+    const streamId = m.streamId;
+    if (typeof streamId !== "string" || !streamId || streamId.length > 64) return { ok: false, error: "streamId required" };
+    if ((m.sampleRate ?? 16000) !== 16000 || (m.encoding ?? "linear16") !== "linear16" || (m.channels ?? 1) !== 1)
+      return { ok: false, error: "Only 16 kHz mono linear16 audio is supported" };
+    let streams = this.stt.get(conn);
+    if (!streams) this.stt.set(conn, (streams = new Map()));
+    if (streams.has(streamId)) return { ok: false, error: "streamId already in use" };
+    if (streams.size >= 2) return { ok: false, error: "Too many open speech streams" };
+    const key = await getDeepgramKey();
+    if (!key) return { ok: false, error: NO_KEY_ERROR };
+    const s = new SttStream(
+      key,
+      {
+        result: (text, isFinal) => conn.send({ t: "stt.result", streamId, text, isFinal }),
+        end: () => {
+          streams!.delete(streamId);
+          conn.send({ t: "stt.end", streamId });
+        },
+      },
+      typeof m.language === "string" ? m.language : undefined,
+    );
+    streams.set(streamId, s);
+    try {
+      await s.open();
+      return { ok: true };
+    } catch (e) {
+      streams.delete(streamId);
+      s.abort();
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  // ---------------------------------------------------------------- hooks
+
+  /** Apply a hook payload. Returns the hook's decision for PermissionRequest (null = no decision). */
+  private handleHook(p: Json, onClientGone: (fn: () => void) => void): Promise<{ decision?: "allow" | "deny"; message?: string }> | null {
+    const ev = String(p.hook_event_name ?? p._event ?? "");
+    const sid = p.session_id;
+    if (typeof sid !== "string" || !sid || sid.length > 200) return null;
+    const now = Date.now();
+    const hookTs = typeof p._ts === "number" ? p._ts : now;
+    const rec = this.store.ensure(sid, { cwd: typeof p.cwd === "string" ? p.cwd : undefined });
+    rec.hookSeen = true;
+    if (typeof p.cwd === "string" && p.cwd) this.store.setCwd(rec, p.cwd);
+    if (typeof p.session_title === "string" && p.session_title.trim()) this.store.setName(rec, p.session_title);
+    if (typeof p._tmux_pane === "string" && /^%\d+$/.test(p._tmux_pane)) {
+      rec.tmuxPane = p._tmux_pane;
+      rec.tmuxSocket = validSocket(p._tmux_socket) ? p._tmux_socket : null;
+      rec.tmuxAlive = true; // the hook just ran inside it
+    }
+    if (typeof p.transcript_path === "string" && p.transcript_path.endsWith(".jsonl") && !this.tailer.isTracking(sid)) {
+      void this.tailer.track(sid, p.transcript_path);
+    }
+    const toolName = typeof p.tool_name === "string" ? p.tool_name : undefined;
+    this.permissions.observeHook(sid, ev, toolName);
+    const noTranscript = !rec.transcriptPath;
+    const add = (e: Omit<WatchEvent, "ts">) => this.store.addEvent(sid, { ts: now, ...e });
+    const stale = hookTs < (this.lastStopTs.get(sid) ?? 0); // async hook delivered after the turn ended
+    const patch: Partial<Session> = { lastActivityAt: now };
+    const s = rec.session;
+
+    switch (ev) {
+      case "SessionStart": {
+        const m = shortModel(p.model);
+        if (m) patch.model = m;
+        patch.status = "waiting_input";
+        patch.activity = "Ready";
+        add({ kind: "status", text: p.source === "resume" ? "Session resumed" : p.source === "compact" ? "Context compacted" : "Session started" });
+        if (s.cwd) void gitBranch(s.cwd).then((b) => b && b !== s.branch && this.store.patch(sid, { branch: b }));
+        break;
+      }
+      case "UserPromptSubmit":
+        this.lastStopTs.delete(sid);
+        patch.status = "working";
+        patch.activity = "Thinking…";
+        if (noTranscript && typeof p.prompt === "string") add({ kind: "user_prompt", text: clip(p.prompt, 500) });
+        break;
+      case "PreToolUse":
+        if (!stale) {
+          if (!s.pendingPermissionId) patch.status = "working";
+          if (toolName) patch.activity = describeTool(toolName, p.tool_input);
+        }
+        if (noTranscript && toolName) add({ kind: "tool_use", tool: toolName, text: describeTool(toolName, p.tool_input, 300) });
+        break;
+      case "PostToolUse":
+      case "PostToolUseFailure":
+        if (!stale && !s.pendingPermissionId) patch.status = "working";
+        if (noTranscript && toolName)
+          add({ kind: "tool_result", tool: toolName, ok: ev === "PostToolUse", text: clip(typeof p.tool_response === "string" ? p.tool_response : ev === "PostToolUse" ? "Done" : String(p.error ?? "Failed"), 300) });
+        break;
+      case "Notification": {
+        const type = String(p.notification_type ?? "");
+        if (type === "permission_prompt" && !s.pendingPermissionId) {
+          patch.status = "needs_permission";
+          patch.activity = "Waiting for permission in terminal";
+        } else if (type === "idle_prompt") {
+          patch.status = "waiting_input";
+          patch.activity = "Waiting for you";
+        }
+        add({ kind: "notification", text: clip(p.message ?? p.title ?? "Notification", 500) });
+        break;
+      }
+      case "Stop":
+      case "SubagentStop":
+        if (ev === "SubagentStop") break;
+        this.lastStopTs.set(sid, hookTs);
+        patch.status = "waiting_input";
+        patch.activity = "Waiting for you";
+        if (typeof p.last_assistant_message === "string" && p.last_assistant_message.trim()) patch.lastMessage = clip(p.last_assistant_message, 280);
+        add({ kind: "stop", text: "Finished; waiting for you" });
+        break;
+      case "StopFailure":
+        this.lastStopTs.set(sid, hookTs);
+        patch.status = "waiting_input";
+        patch.activity = "Stopped by an error";
+        add({ kind: "error", text: clip(p.error ?? p.message ?? "The turn ended with an API error", 500) });
+        break;
+      case "Interrupt":
+        this.lastStopTs.set(sid, hookTs);
+        patch.status = "waiting_input";
+        patch.activity = "Interrupted";
+        add({ kind: "status", text: "Interrupted" });
+        break;
+      case "SessionEnd":
+        patch.status = "ended";
+        patch.activity = "Ended";
+        patch.pendingPermissionId = null;
+        add({ kind: "status", text: `Session ended${p.reason ? ` (${clip(p.reason, 40)})` : ""}` });
+        break;
+      case "PermissionRequest":
+        this.store.patch(sid, patch);
+        return this.hookPermission(rec, p, onClientGone);
+      default:
+        break;
+    }
+    if (p._sdk) {
+      // Hooks from a headless run the bridge started: runSdk/onDone own status and activity.
+      delete patch.status;
+      delete patch.activity;
+    }
+    this.store.patch(sid, patch);
+    void this.tailer.poke(sid);
+    return null;
+  }
+
+  private async hookPermission(rec: SessionRecord, p: Json, onClientGone: (fn: () => void) => void): Promise<{ decision?: "allow" | "deny"; message?: string }> {
+    const sid = rec.session.id;
+    const tool = typeof p.tool_name === "string" ? p.tool_name : "tool";
+    const input = p.tool_input && typeof p.tool_input === "object" ? p.tool_input : {};
+    if (!this.openConns().length) {
+      // No watch: let Claude Code show its normal terminal prompt right away.
+      this.store.patch(sid, { status: "needs_permission", activity: clip(`Needs OK in terminal: ${describeTool(tool, input)}`, 60) });
+      return {};
+    }
+    const { msg, outcome } = this.permissions.create({ sessionId: sid, sessionName: rec.session.name, tool, input, timeoutMs: this.permTimeoutMs });
+    this.markPermissionPending(sid, msg.requestId, msg.summary);
+    onClientGone(() => this.permissions.terminalTookOver(msg.requestId));
+    const o = await outcome;
+    this.markPermissionDone(sid, o);
+    if (o.decision === "allow") return { decision: "allow" };
+    if (o.decision === "deny") return { decision: "deny", message: o.message || "Denied from Claude Watch" };
+    return {};
+  }
+
+  // ---------------------------------------------------------------- discovery and upkeep
+
+  async discover(): Promise<void> {
+    const found = await findRecentTranscripts(this.claudeDirPath, DISCOVER_MAX_AGE_MS);
+    for (const f of found.slice(0, 100)) {
+      const gone = this.removedAt.get(f.sessionId);
+      if (gone !== undefined && f.mtimeMs <= gone) continue; // forgotten and not written since
+      if (this.store.get(f.sessionId)) {
+        if (!this.tailer.isTracking(f.sessionId)) void this.tailer.track(f.sessionId, f.file);
+        continue;
+      }
+      const rec = this.store.ensure(f.sessionId, { ts: f.mtimeMs });
+      rec.session.status = "idle";
+      rec.session.activity = "Idle";
+      await this.tailer.track(f.sessionId, f.file);
+      if (!rec.session.branch && rec.session.cwd) {
+        const b = await gitBranch(rec.session.cwd);
+        if (b) rec.session.branch = b;
+      }
+      this.store.patch(f.sessionId, { status: "idle", activity: "Idle" });
+    }
+  }
+
+  async sweep(): Promise<void> {
+    const now = Date.now();
+    for (const rec of this.store.all()) {
+      const s = rec.session;
+      const age = now - s.lastActivityAt;
+      if (s.status === "ended" && age > 2 * 3600_000) {
+        this.store.remove(s.id);
+        continue;
+      }
+      if (s.status !== "ended" && age > DISCOVER_MAX_AGE_MS) {
+        this.store.remove(s.id);
+        continue;
+      }
+      if (rec.sdkRunning || s.pendingPermissionId) continue;
+      if ((s.status === "waiting_input" || s.status === "working" || s.status === "needs_permission") && age > 30 * 60_000) {
+        this.store.patch(s.id, { status: "idle", activity: "Idle" });
+      } else if (s.status === "working" && !rec.hookSeen && age > 5 * 60_000) {
+        this.store.patch(s.id, { status: "idle", activity: "Idle" });
+      }
+      const ref = paneRef(rec);
+      if (ref) {
+        const alive = await this.tmux.paneAlive(ref);
+        if (alive !== rec.tmuxAlive) {
+          rec.tmuxAlive = alive;
+          this.store.patch(s.id, {});
+        }
+      }
+      if (s.status !== "ended" && s.cwd) {
+        const b = await gitBranch(s.cwd);
+        if (b && b !== s.branch) this.store.patch(s.id, { branch: b });
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- pairing (driven by the CLI)
+
+  openPairWindow(): { expiresAt: number; alreadyOpen: boolean } {
+    if (this.pair && Date.now() < this.pair.expiresAt) return { expiresAt: this.pair.expiresAt, alreadyOpen: true };
+    const expiresAt = Date.now() + PAIR_WINDOW_MS;
+    const timer = setTimeout(() => this.closePairWindow("expired"), PAIR_WINDOW_MS);
+    timer.unref?.();
+    this.pair = { expiresAt, wrong: 0, pending: null, timer };
+    log.info("Pairing window open for 5 minutes");
+    return { expiresAt, alreadyOpen: false };
+  }
+
+  closePairWindow(reason: string): void {
+    const w = this.pair;
+    if (!w) return;
+    this.pair = null;
+    clearTimeout(w.timer);
+    w.pending?.pairWindowClosed();
+    log.info(`Pairing window closed (${reason})`);
+  }
+
+  pairState(): Json {
+    const w = this.pair;
+    if (!w || Date.now() >= w.expiresAt) return { open: false };
+    return {
+      open: true,
+      expiresAt: w.expiresAt,
+      attemptsLeft: MAX_WRONG_CODES - w.wrong,
+      waiting: w.pending ? { deviceName: w.pending.deviceName, ip: w.pending.ip } : null,
+    };
+  }
+
+  async pairAttempt(code: unknown): Promise<Json> {
+    const w = this.pair;
+    if (!w || Date.now() >= w.expiresAt) return { ok: false, reason: "not_pairing", message: "The pairing window is closed. Run `claude-watch pair` again." };
+    const digits = typeof code === "string" ? code.replace(/[\s-]/g, "") : "";
+    if (!/^\d{8}$/.test(digits)) return { ok: false, reason: "format", message: "The code is 8 digits." };
+    if (!w.pending) return { ok: false, reason: "no_watch", message: "No watch is waiting yet. Open Claude Watch, pick this Mac, then type the code it shows." };
+    const conn = w.pending;
+    const r: PairResult = await conn.tryPairingCode(digits);
+    if (r === "ok") {
+      this.closePairWindow("paired");
+      return { ok: true, deviceId: conn.deviceId, deviceName: conn.deviceName };
+    }
+    if (r === "no_confirm" || r === "gone") {
+      if (this.pair?.pending === conn) this.pair.pending = null;
+      return { ok: false, reason: "no_watch", message: "The watch disconnected. Pick this Mac on the watch again." };
+    }
+    w.wrong += 1;
+    if (this.pair?.pending === conn) this.pair.pending = null;
+    const left = MAX_WRONG_CODES - w.wrong;
+    if (left <= 0) {
+      this.closePairWindow("too many wrong codes");
+      return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `claude-watch pair` again." };
+    }
+    return { ok: false, reason: "bad_code", attemptsLeft: left, message: `Wrong code. The watch will show a new code; ${left} attempt${left === 1 ? "" : "s"} left.` };
+  }
+
+  // ---------------------------------------------------------------- devices
+
+  listDevices(): Json[] {
+    const online = new Set(this.openConns().map((c) => c.deviceId));
+    return this.state.devices.map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt, connected: online.has(d.deviceId) }));
+  }
+
+  unpair(deviceId: unknown): boolean {
+    const before = this.state.devices.length;
+    this.state.devices = this.state.devices.filter((d) => d.deviceId !== deviceId);
+    if (this.state.devices.length === before) return false;
+    saveState(this.state, this.stateDirPath);
+    for (const c of [...this.conns]) if (c.deviceId === deviceId) c.close(1008, "unpaired");
+    return true;
+  }
+
+  async status(): Promise<Json> {
+    return {
+      bridgeId: this.state.bridgeId,
+      name: this.name,
+      wsPort: this.wsPort,
+      hookPort: this.hookPort,
+      uptimeS: Math.round((Date.now() - this.startedAt) / 1000),
+      sdk: this.sdk.available,
+      deepgramKey: !!(await getDeepgramKey()),
+      pairing: this.pairState(),
+      watches: this.openConns().map((c) => ({ deviceId: c.deviceId, deviceName: c.deviceName, ip: c.ip, connectedAt: c.connectedAt })),
+      pendingPermissions: this.permissions.list().length,
+      sessions: this.store.list(),
+    };
+  }
+
+  // ---------------------------------------------------------------- localhost HTTP
+
+  private listenHttp(): Promise<void> {
+    const server = http.createServer((req, res) => void this.onHttp(req, res));
+    server.requestTimeout = 0; // permission hooks hold requests open
+    server.headersTimeout = 10_000;
+    this.http = server;
+    return new Promise((resolve, reject) => {
+      server.once("error", reject);
+      // Loopback only, always.
+      server.listen(this.opts.hookPort ?? defaultHookPort(), "127.0.0.1", () => {
+        server.off("error", reject);
+        this.hookPort = (server.address() as AddressInfo).port;
+        resolve();
+      });
+    });
+  }
+
+  private async onHttp(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const send = (code: number, body: Json) => {
+      if (res.writableEnded) return;
+      res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify(body));
+    };
+    // Browsers always send Origin on cross-site requests; tools and our CLI never do.
+    if (req.headers.origin) return send(403, { error: "forbidden" });
+    const tok = String(req.headers["x-claude-watch-token"] ?? "");
+    const a = Buffer.from(tok);
+    const b = Buffer.from(this.token);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return send(401, { error: "bad token" });
+
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    let body: Json = {};
+    if (req.method === "POST") {
+      try {
+        body = await readJson(req, 8 * 1024 * 1024);
+      } catch (e) {
+        return send(400, { error: (e as Error).message });
+      }
+    }
+    try {
+      switch (`${req.method} ${url.pathname}`) {
+        case "POST /hook": {
+          const onGone = (fn: () => void) => {
+            res.on("close", () => {
+              if (!res.writableEnded) fn();
+            });
+          };
+          const pending = this.handleHook(body, onGone);
+          if (!pending) return send(200, {});
+          return send(200, await pending);
+        }
+        case "GET /control/status":
+          return send(200, await this.status());
+        case "POST /control/pair/open":
+          return send(200, this.openPairWindow());
+        case "GET /control/pair/state":
+          return send(200, this.pairState());
+        case "POST /control/pair/attempt":
+          return send(200, await this.pairAttempt(body.code));
+        case "POST /control/pair/close":
+          this.closePairWindow("cancelled");
+          return send(200, { ok: true });
+        case "GET /control/devices":
+          return send(200, { devices: this.listDevices() });
+        case "POST /control/unpair":
+          return send(200, { ok: this.unpair(body.deviceId) });
+        default:
+          return send(404, { error: "not found" });
+      }
+    } catch (e) {
+      log.error("request failed:", (e as Error).message);
+      return send(500, { error: "internal error" });
+    }
+  }
+}
+
+function readJson(req: http.IncomingMessage, limit: number): Promise<Json> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let n = 0;
+    req.on("data", (c: Buffer) => {
+      n += c.length;
+      if (n > limit) {
+        reject(new Error("body too large"));
+        req.destroy();
+        return;
+      }
+      chunks.push(c);
+    });
+    req.on("end", () => {
+      if (!n) return resolve({});
+      try {
+        const v = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        resolve(v && typeof v === "object" ? v : {});
+      } catch {
+        reject(new Error("bad json"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function paneRef(rec: SessionRecord): PaneRef | null {
+  return rec.tmuxPane ? { pane: rec.tmuxPane, socket: rec.tmuxSocket } : null;
+}
