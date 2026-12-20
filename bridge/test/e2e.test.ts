@@ -96,7 +96,9 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
   const r1 = await runCli(["hook", "SessionStart"], { ...env, TMUX_PANE: "%42" }, fixture("SessionStart"));
   assert.equal(r1.code, 0);
   assert.equal(r1.stdout, "");
-  const upd = await watch.next((m) => m.t === "session.updated" && m.session.id === SESSION_ID);
+  // Startup discovery of the (empty) transcript can broadcast first, before the hook gives the cwd;
+  // on a fast machine the watch is already connected by then. Wait for the hook's update.
+  const upd = await watch.next((m) => m.t === "session.updated" && m.session.id === SESSION_ID && m.session.cwd !== "");
   assert.equal(upd.session.name, "pulse-api");
 
   // Permission: hook blocks until the watch answers, then prints the documented decision JSON.
