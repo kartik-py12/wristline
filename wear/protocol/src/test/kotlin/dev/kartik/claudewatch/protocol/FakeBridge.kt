@@ -57,6 +57,18 @@ class FakeBridge {
 
     fun live(): Conn? = connections.lastOrNull { it.channel != null && it.open }
 
+    /** The client can report Connected a moment before this side has registered the open
+     *  encrypted connection (and right after pairing, the pair connection may still be closing),
+     *  so tests wait for it instead of racing it. */
+    fun awaitLive(timeoutMs: Long = 3_000): Conn {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            live()?.let { return it }
+            Thread.sleep(10)
+        }
+        error("no live encrypted connection within ${timeoutMs} ms")
+    }
+
     inner class Conn : WebSocketListener() {
         lateinit var ws: WebSocket
         @Volatile var open = false

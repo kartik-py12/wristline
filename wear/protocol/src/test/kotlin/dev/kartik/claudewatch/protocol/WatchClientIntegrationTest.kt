@@ -63,7 +63,7 @@ class WatchClientIntegrationTest {
         withTimeout(3_000) { core.state.first { "pulse-api" in it.sessions } }
 
         val signal = async { withTimeout(3_000) { core.signals.first() } }
-        bridge.live()!!.send(buildJsonObject { put("t", "session.updated"); put("session", sessionJson("pulse-api", "waiting_input")) })
+        bridge.awaitLive().send(buildJsonObject { put("t", "session.updated"); put("session", sessionJson("pulse-api", "waiting_input")) })
         assertTrue(signal.await() is Signal.NeedsInput)
 
         val ack = core.sendPrompt("pulse-api", "Run the tests")
@@ -103,7 +103,7 @@ class WatchClientIntegrationTest {
         val client = client()
         pairedCreds(client)
         val before = bridge.connections.size
-        bridge.live()!!.ws.close(1001, "bridge restarting") // server-side cancel() is unsupported in MockWebServer
+        bridge.awaitLive().ws.close(1001, "bridge restarting") // server-side cancel() is unsupported in MockWebServer
         client.await<ConnState.Retrying>()
         client.await<ConnState.Connected>()
         assertTrue(bridge.connections.size > before)
@@ -113,7 +113,7 @@ class WatchClientIntegrationTest {
     @Test fun rejectsBadCounter() = runBlocking {
         val client = client()
         pairedCreds(client)
-        bridge.live()!!.sendWithWrongCounter()
+        bridge.awaitLive().sendWithWrongCounter()
         val r = client.await<ConnState.Retrying>()
         assertEquals(FailReason.PROTOCOL, r.reason)
         client.disconnect()
