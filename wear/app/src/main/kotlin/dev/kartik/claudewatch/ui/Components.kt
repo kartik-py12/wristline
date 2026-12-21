@@ -157,15 +157,16 @@ fun RowCard(
             .then(if (border != null) Modifier.border(1.dp, border, shape) else Modifier)
             .background(Cw.Surface)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            // Generous side padding: cards near the top/bottom of a round screen lose their corners.
+            .padding(start = 18.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         leading?.invoke()
         Column(Modifier.weight(1f)) {
             Text(title, color = Cw.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (!subtitle.isNullOrBlank()) {
-                Text(subtitle, color = subtitleColor, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(subtitle, color = subtitleColor, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
         trailing?.invoke()
@@ -202,6 +203,32 @@ fun EdgeRing(color: Color, width: Dp = 3.dp) {
 @Composable
 fun SmallLabel(text: String, color: Color = Cw.TextDim, size: TextUnit = 12.sp, modifier: Modifier = Modifier) {
     Text(text, color = color, fontSize = size, textAlign = TextAlign.Center, modifier = modifier)
+}
+
+/** A filled dot drawn in Compose (the "●" glyph is missing from Samsung's watch font). */
+@Composable
+fun Dot(color: Color, size: Dp = 7.dp, modifier: Modifier = Modifier) {
+    Box(modifier.size(size).clip(CircleShape).background(color))
+}
+
+/** Text item inset for a round screen: keeps lines off the rim. */
+@Composable
+fun BodyText(
+    text: String,
+    color: Color = Cw.TextDim,
+    size: TextUnit = 12.sp,
+    lineHeight: TextUnit = 16.sp,
+    maxLines: Int = Int.MAX_VALUE,
+    weight: FontWeight = FontWeight.Normal,
+    align: TextAlign = TextAlign.Center,
+    inset: Dp = 22.dp,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text, color = color, fontSize = size, lineHeight = lineHeight, fontWeight = weight, textAlign = align,
+        maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+        modifier = modifier.fillMaxWidth().padding(horizontal = inset),
+    )
 }
 
 @Composable

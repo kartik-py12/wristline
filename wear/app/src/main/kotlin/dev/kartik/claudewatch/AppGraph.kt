@@ -91,6 +91,9 @@ class AppGraph(val context: Context) {
             }
         }
 
+        scope.launch { connectionWatchdog() }
+        registerScreenOn()
+
         // Main thread: lifecycle observers must be added there.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
@@ -138,6 +141,62 @@ class AppGraph(val context: Context) {
 
     fun connectIfPaired() {
         _credentials.value?.let { client.connect(it) }
+    }
+
+    /** The Reconnect button: drop whatever attempt is in flight and start a fresh one now. */
+    fun reconnectNow() {
+        val creds = _credentials.value ?: return
+        Log.d("ClaudeWatch", "reconnect requested")
+        client.disconnect()
+        client.connect(creds)
+    }
+
+    private fun shouldBeConnected(): Boolean =
+        _credentials.value != null && (_foreground.value || settings.value.stayConnected)
+
+    /**
+     * Keeps the link alive without the user doing anything. Seen on a real watch: overnight the app
+     * ended up disconnected and never came back. Stuck attempts (wifi asleep, Doze) are restarted,
+     * and an idle client that should be connected is started again.
+     */
+    private suspend fun connectionWatchdog() {
+        var connectingSince = 0L
+        while (true) {
+            delay(10_000)
+            if (!shouldBeConnected()) { connectingSince = 0L; continue }
+            val st = client.state.value
+            val now = System.currentTimeMillis()
+            when (st) {
+                is ConnState.Connecting -> {
+                    if (connectingSince == 0L) connectingSince = now
+                    if (now - connectingSince > STUCK_CONNECTING_MS) {
+                        Log.d("ClaudeWatch", "watchdog: connecting for ${(now - connectingSince) / 1000}s, restarting")
+                        connectingSince = 0L
+                        reconnectNow()
+                    }
+                }
+                ConnState.Idle -> { connectingSince = 0L; connectIfPaired() }
+                else -> connectingSince = 0L
+            }
+        }
+    }
+
+    /** Screen on (wrist raised): if we're not connected, skip the backoff wait and try right away. */
+    private fun registerScreenOn() {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (client.state.value !is ConnState.Connected && shouldBeConnected()) {
+                    connectIfPaired()
+                    client.nudge()
+                }
+            }
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context, receiver, android.content.IntentFilter(Intent.ACTION_SCREEN_ON),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
     }
 
     /** Called by the pairing flow once the Mac has issued credentials. */
@@ -207,10 +266,12 @@ class AppGraph(val context: Context) {
             top.state == SessionStatus.WORKING -> "${top.displayName}: ${top.activity ?: "working"}"
             else -> "All quiet"
         }
-        return TileSnapshot(c.working, c.needsYou, c.done, headline.take(80), connected, creds != null)
+        return TileSnapshot(c.working, c.needsYou, c.idle, headline.take(80), connected, creds != null)
     }
 
     companion object {
+        private const val STUCK_CONNECTING_MS = 25_000L
+
         fun get(context: Context): AppGraph = (context.applicationContext as ClaudeWatchApp).graph
 
         private fun deviceName(context: Context): String =

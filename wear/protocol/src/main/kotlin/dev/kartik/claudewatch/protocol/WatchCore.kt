@@ -71,6 +71,24 @@ class WatchCore(
         client.send(Out.unsubscribe(sessionId))
     }
 
+    /** Ask for the session's summary + suggested replies; the fresh one may arrive later as a push. */
+    suspend fun requestInsight(sessionId: String): Boolean = runCatching {
+        val r = client.request { Out.insight(it, sessionId) }
+        if (r is Inbound.Insight) store.apply(r)
+        r is Inbound.Insight
+    }.getOrDefault(false)
+
+    /** Load the page of events before the oldest one held. Returns false when there was nothing older or it failed. */
+    suspend fun loadOlder(sessionId: String, limit: Int = 40): Boolean = runCatching {
+        val oldest = store.state.value.events[sessionId]?.firstOrNull()?.ts
+        val r = client.request { Out.history(it, sessionId, oldest, limit) }
+        if (r is Inbound.History) {
+            val before = store.state.value.events[sessionId]?.size ?: 0
+            store.apply(r)
+            (store.state.value.events[sessionId]?.size ?: 0) > before
+        } else false
+    }.getOrDefault(false)
+
     suspend fun sendPrompt(sessionId: String, text: String): AckResult = ack { Out.promptSend(it, sessionId, text) }
     suspend fun interrupt(sessionId: String): AckResult = ack { Out.interrupt(it, sessionId) }
     suspend fun respondPermission(requestId: String, allow: Boolean, message: String? = null): AckResult =

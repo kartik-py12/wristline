@@ -62,7 +62,8 @@ class WatchClientIntegrationTest {
 
         withTimeout(3_000) { core.state.first { "pulse-api" in it.sessions } }
 
-        val signal = async { withTimeout(3_000) { core.signals.first() } }
+        // UNDISPATCHED: subscribe to the (non-replaying) signal flow before the update is sent.
+        val signal = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { withTimeout(3_000) { core.signals.first() } }
         bridge.awaitLive().send(buildJsonObject { put("t", "session.updated"); put("session", sessionJson("pulse-api", "waiting_input")) })
         assertTrue(signal.await() is Signal.NeedsInput)
 

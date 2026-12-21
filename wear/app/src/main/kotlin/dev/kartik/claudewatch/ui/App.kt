@@ -6,8 +6,15 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -108,7 +115,8 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                 }
                 composable(Routes.FEED) { entry -> ActivityFeedScreen(graph, entry.arguments?.getString("id").orEmpty()) }
                 composable(Routes.REPLIES) { entry ->
-                    QuickRepliesScreen(graph, entry.arguments?.getString("id").orEmpty(), onSent = { nav.popBackStack() })
+                    val id = entry.arguments?.getString("id").orEmpty()
+                    QuickRepliesScreen(graph, id, onSent = { nav.popBackStack() }, onVoice = { nav.navigate(Routes.voice(id)) { popUpTo(Routes.REPLIES) { inclusive = true } } })
                 }
                 composable(Routes.VOICE) { entry ->
                     VoiceScreen(graph, entry.arguments?.getString("id").orEmpty(), onDone = { nav.popBackStack() })
@@ -148,25 +156,47 @@ private fun AskForNotifications() {
 
 /**
  * Standard scrolling screen: ScreenScaffold (time text + scroll indicator) around a
- * ScalingLazyColumn that scrolls with the rotating bezel.
+ * ScalingLazyColumn that scrolls with the bezel / crown.
+ *
+ * Round-screen rules (from testing on a 480 px Galaxy Watch): the first item starts just below the
+ * clock instead of being centred (centring left half the screen black), the last item can scroll up
+ * to the middle, and the top and bottom edges fade so text never prints over the time.
  */
 @Composable
 fun CwList(
     modifier: Modifier = Modifier,
-    state: ScalingLazyListState = rememberScalingLazyListState(),
-    autoCenterIndex: Int? = 0,
+    state: ScalingLazyListState = rememberScalingLazyListState(initialCenterItemIndex = 0),
+    autoCenterIndex: Int? = null,
     content: ScalingLazyListScope.() -> Unit,
 ) {
     ScreenScaffold(scrollState = state) {
-        ScalingLazyColumn(
-            modifier = modifier.fillMaxSize(),
-            state = state,
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 28.dp, bottom = 36.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            autoCentering = autoCenterIndex?.let { AutoCenteringParams(itemIndex = it) },
-            // Bezel / crown: scroll the list with rotary input (with haptic detents).
-            rotaryScrollableBehavior = RotaryScrollableDefaults.behavior(state),
-            content = content,
+        Box(Modifier.fillMaxSize()) {
+            ScalingLazyColumn(
+                modifier = modifier.fillMaxSize(),
+                state = state,
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 34.dp, bottom = 56.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                autoCentering = autoCenterIndex?.let { AutoCenteringParams(itemIndex = it) },
+                // Bezel / crown: scroll the list with rotary input (with haptic detents).
+                rotaryScrollableBehavior = RotaryScrollableDefaults.behavior(state),
+                content = content,
+            )
+            EdgeFade()
+        }
+    }
+}
+
+/** Black-to-clear fades at the top (under the clock) and bottom of a round screen. */
+@Composable
+fun EdgeFade(top: Dp = 30.dp, bottom: Dp = 26.dp) {
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxWidth().height(top).align(Alignment.TopCenter)
+                .background(Brush.verticalGradient(listOf(Color.Black, Color.Black.copy(alpha = 0.85f), Color.Transparent))),
+        )
+        Box(
+            Modifier.fillMaxWidth().height(bottom).align(Alignment.BottomCenter)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black))),
         )
     }
 }

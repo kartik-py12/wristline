@@ -14,7 +14,7 @@ class SessionStoreTest {
             s("ask", "needs_permission", 1), s("input", "waiting_input", 5), s("ended", "ended", 99),
         )))
         assertEquals(listOf("ask", "input", "work-new", "work-old", "done", "ended"), store.state.value.sortedSessions.map { it.id })
-        assertEquals(Counts(working = 2, needsYou = 2, done = 2), store.state.value.counts)
+        assertEquals(Counts(working = 2, needsYou = 2, idle = 2), store.state.value.counts)
     }
 
     @Test fun emitsTransitionSignals() {

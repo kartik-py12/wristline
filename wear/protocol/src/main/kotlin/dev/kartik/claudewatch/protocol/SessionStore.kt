@@ -13,6 +13,10 @@ data class WatchState(
     val permissions: Map<String, PermissionRequest> = emptyMap(),
     /** Most recent resolutions by requestId, so an open approve screen can say who answered. */
     val resolved: Map<String, Inbound.PermissionResolved> = emptyMap(),
+    /** Claude's summary + suggested replies per session (from session.insight). */
+    val insights: Map<String, InsightState> = emptyMap(),
+    /** Whether older history exists before the oldest event we hold, per session (unknown = absent). */
+    val historyMore: Map<String, Boolean> = emptyMap(),
 ) {
     /** Needs-you first, then working, then done; most recent activity first inside each group. */
     val sortedSessions: List<Session>
@@ -22,13 +26,13 @@ data class WatchState(
 
     val counts: Counts
         get() {
-            var working = 0; var needs = 0; var done = 0
+            var working = 0; var needs = 0; var idle = 0
             for (s in sessions.values) when {
                 s.state.needsYou -> needs++
                 s.state == SessionStatus.WORKING -> working++
-                else -> done++
+                else -> idle++
             }
-            return Counts(working, needs, done)
+            return Counts(working, needs, idle)
         }
 
     fun permissionFor(session: Session): PermissionRequest? =
@@ -36,7 +40,10 @@ data class WatchState(
             ?: permissions.values.firstOrNull { it.sessionId == session.id }
 }
 
-data class Counts(val working: Int, val needsYou: Int, val done: Int)
+/** `idle` counts every session that is neither working nor waiting on you (paused or finished). */
+data class Counts(val working: Int, val needsYou: Int, val idle: Int)
+
+data class InsightState(val summary: String = "", val replies: List<String> = emptyList(), val pending: Boolean = false, val failed: Boolean = false)
 
 /** Things the app reacts to with haptics and notifications. */
 sealed interface Signal {
@@ -68,7 +75,28 @@ class SessionStore {
                 )
                 is Inbound.SessionEvent -> {
                     val list = (s.events[msg.sessionId] ?: emptyList()) + msg.event
-                    s.copy(events = s.events + (msg.sessionId to list.takeLast(MAX_EVENTS)))
+                    s.copy(events = s.events + (msg.sessionId to list.takeLast(capFor(s, msg.sessionId))))
+                }
+                is Inbound.Insight -> {
+                    val prev = s.insights[msg.sessionId]
+                    // A "pending" reply carries the cached (maybe older) insight; keep what we have if it's empty.
+                    val next = InsightState(
+                        summary = msg.summary.ifBlank { prev?.summary ?: "" },
+                        replies = msg.replies.ifEmpty { prev?.replies ?: emptyList() },
+                        pending = msg.pending,
+                        failed = msg.failed,
+                    )
+                    s.copy(insights = s.insights + (msg.sessionId to next))
+                }
+                is Inbound.History -> {
+                    val have = s.events[msg.sessionId].orEmpty()
+                    val seen = have.mapTo(HashSet()) { Triple(it.ts, it.kind, it.text) }
+                    val older = msg.events.filter { Triple(it.ts, it.kind, it.text) !in seen }
+                    val merged = (older + have).takeLast(MAX_HISTORY_EVENTS)
+                    s.copy(
+                        events = s.events + (msg.sessionId to merged),
+                        historyMore = s.historyMore + (msg.sessionId to msg.more),
+                    )
                 }
                 is Inbound.SessionUpdated -> {
                     val prev = s.sessions[msg.session.id]
@@ -117,6 +145,10 @@ class SessionStore {
 
     companion object {
         const val MAX_EVENTS = 200
+        /** Once the user scrolls back through history, keep more for that session. */
+        const val MAX_HISTORY_EVENTS = 1000
+
+        private fun capFor(s: WatchState, sessionId: String) = if (s.historyMore.containsKey(sessionId)) MAX_HISTORY_EVENTS else MAX_EVENTS
         const val EXPIRY_GRACE_MS = 5_000L
     }
 }

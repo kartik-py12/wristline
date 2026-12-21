@@ -31,7 +31,7 @@ data class Todo(
 }
 
 @Serializable
-data class Controllable(val tmux: Boolean = false, val sdk: Boolean = false)
+data class Controllable(val tmux: Boolean = false, val sdk: Boolean = false, val terminal: Boolean = false)
 
 @Serializable
 data class Session(
@@ -48,6 +48,8 @@ data class Session(
     val pendingPermissionId: String? = null,
     val controllable: Controllable = Controllable(),
     val model: String? = null,
+    /** A Claude Code process still has the session open: idle means paused, not done. */
+    val open: Boolean = false,
 ) {
     val state: SessionStatus get() = SessionStatus.fromWire(status)
     val displayName: String get() = name.ifBlank { cwd.substringAfterLast('/').ifBlank { id.take(8) } }
@@ -106,6 +108,10 @@ sealed interface Inbound {
     data class Permission(val request: PermissionRequest) : Inbound
     data class PermissionResolved(val requestId: String, val decision: String, val by: String) : Inbound
     data class Ack(val id: String?, val ok: Boolean, val via: String?, val error: String?) : Inbound { override val replyTo get() = id }
+    data class Insight(val id: String?, val sessionId: String, val summary: String, val replies: List<String>, val pending: Boolean, val failed: Boolean) : Inbound {
+        override val replyTo get() = id
+    }
+    data class History(val id: String?, val sessionId: String, val events: List<Event>, val more: Boolean) : Inbound { override val replyTo get() = id }
     data class SttResult(val streamId: String, val text: String, val isFinal: Boolean) : Inbound
     data class SttEnd(val streamId: String) : Inbound
     data class Error(val code: String, val message: String, val id: String?) : Inbound { override val replyTo get() = id }
@@ -158,6 +164,15 @@ object Wire {
                 )
                 "permission.resolved" -> Inbound.PermissionResolved(o.reqStr("requestId"), o.str("decision") ?: "", o.str("by") ?: "")
                 "ack" -> Inbound.Ack(o.str("id"), o.bool("ok") ?: false, o.str("via"), o.str("error"))
+                "session.insight" -> Inbound.Insight(
+                    o.str("id"),
+                    o.reqStr("sessionId"),
+                    o.str("summary") ?: "",
+                    decodeList<String>(o["replies"]).filter { it.isNotBlank() },
+                    o.bool("pending") ?: false,
+                    o.bool("failed") ?: false,
+                )
+                "session.history" -> Inbound.History(o.str("id"), o.str("sessionId") ?: "", decodeList(o["events"]), o.bool("more") ?: false)
                 "stt.result" -> Inbound.SttResult(o.reqStr("streamId"), o.str("text") ?: "", o.bool("isFinal") ?: false)
                 "stt.end" -> Inbound.SttEnd(o.reqStr("streamId"))
                 "error" -> Inbound.Error(o.str("code") ?: "error", o.str("message") ?: "", o.str("id"))
@@ -200,6 +215,13 @@ object Out {
     fun sessionsList(id: String) = msg("sessions.list") { put("id", id) }
     fun subscribe(id: String, sessionId: String) = msg("session.subscribe") { put("id", id); put("sessionId", sessionId) }
     fun unsubscribe(sessionId: String) = msg("session.unsubscribe") { put("sessionId", sessionId) }
+    fun insight(id: String, sessionId: String) = msg("session.insight") { put("id", id); put("sessionId", sessionId) }
+    fun history(id: String, sessionId: String, before: Long?, limit: Int = 40) = msg("session.history") {
+        put("id", id)
+        put("sessionId", sessionId)
+        if (before != null) put("before", before)
+        put("limit", limit)
+    }
     fun promptSend(id: String, sessionId: String, text: String) =
         msg("prompt.send") { put("id", id); put("sessionId", sessionId); put("text", text) }
     fun interrupt(id: String, sessionId: String) = msg("session.interrupt") { put("id", id); put("sessionId", sessionId) }

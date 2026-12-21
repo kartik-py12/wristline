@@ -1,14 +1,18 @@
 package dev.kartik.claudewatch.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -28,6 +33,7 @@ import dev.kartik.claudewatch.AppGraph
 import dev.kartik.claudewatch.PermissionActivity
 import dev.kartik.claudewatch.protocol.Session
 import dev.kartik.claudewatch.protocol.SessionStatus
+import dev.kartik.claudewatch.ui.BodyText
 import dev.kartik.claudewatch.ui.CircleIconButton
 import dev.kartik.claudewatch.ui.CwIcons
 import dev.kartik.claudewatch.ui.CwList
@@ -39,15 +45,20 @@ import dev.kartik.claudewatch.ui.statusColor
 import dev.kartik.claudewatch.ui.theme.Cw
 import kotlinx.coroutines.launch
 
-/** Design screen 3: to-do ring around the edge, what it's doing now, last words, actions. */
+/**
+ * Design screen 3, laid out for a round screen: name, status, what it's doing now, task progress
+ * (ring at the edge), Claude's "so far" summary, last words, then the actions.
+ */
 @Composable
 fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit, onReplies: () -> Unit, onFeed: () -> Unit) {
     DisposableEffect(sessionId) {
         val release = graph.watchSession(sessionId)
         onDispose { release() }
     }
+    LaunchedEffect(sessionId) { graph.core.requestInsight(sessionId) }
     val state by graph.core.state.collectAsState()
     val session = state.sessions[sessionId]
+    val insight = state.insights[sessionId]
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var armedStop by remember { mutableStateOf(false) }
@@ -56,39 +67,46 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
     Box(Modifier.fillMaxSize()) {
         if (session != null && session.todos.isNotEmpty()) {
             ProgressRing(session.todosDone.toFloat() / session.todos.size, statusColor(session.state))
-        } else {
-            ProgressRing(0f, Cw.Clay)
         }
 
-        CwList(autoCenterIndex = 2) {
+        CwList {
             if (session == null) {
-                item { Text("This session has ended", color = Cw.TextDim, fontSize = 13.sp, textAlign = TextAlign.Center) }
+                item { BodyText("This session has ended", color = Cw.TextDim, size = 13.sp) }
                 return@CwList
             }
-            item { Text(session.displayName, color = Cw.Text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                BodyText(session.displayName, color = Cw.Text, size = 15.sp, weight = FontWeight.SemiBold, maxLines = 1, inset = 26.dp)
+            }
+            item {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 26.dp),
+                ) {
                     SessionDot(session)
                     Text(statusLine(session), color = Cw.TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            session.branch?.takeIf { it.isNotBlank() }?.let { b ->
+                item { BodyText(b, color = Cw.TextFaint, size = 10.sp, lineHeight = 12.sp, maxLines = 1, inset = 34.dp) }
+            }
             item {
-                Text(
+                BodyText(
                     headline(session),
                     color = if (session.state.needsYou) Cw.NeedsYou else Cw.Text,
-                    fontSize = 17.sp, fontWeight = FontWeight.SemiBold, lineHeight = 21.sp, textAlign = TextAlign.Center,
-                    maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                    size = 15.sp, lineHeight = 19.sp, weight = FontWeight.SemiBold, maxLines = 2, inset = 20.dp,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
             taskLine(session)?.let { line ->
-                item { Text(line, color = Cw.ClayLight, fontSize = 12.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+                item { BodyText(line, color = Cw.ClayLight, size = 12.sp, maxLines = 2, inset = 22.dp) }
+            }
+            if (insight != null && (insight.summary.isNotBlank() || insight.pending)) {
+                item { SoFar(insight.summary, insight.pending) }
             }
             session.lastMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                 item {
-                    Text(
-                        "\u201C$msg\u201D", color = Cw.TextMuted, fontSize = 12.sp, lineHeight = 16.sp, textAlign = TextAlign.Center,
-                        maxLines = 5, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 210.dp),
-                    )
+                    BodyText("\u201C$msg\u201D", color = Cw.TextMuted, size = 12.sp, maxLines = 5, inset = 24.dp, modifier = Modifier.padding(top = 2.dp))
                 }
             }
             val permission = state.permissionFor(session)
@@ -105,14 +123,24 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
                     )
                 }
             }
+            val canSend = Fmt.sendPath(session) != null
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 6.dp)) {
-                    CircleIconButton(CwIcons.Mic, "Speak a prompt", Cw.Clay, Cw.Black, onClick = onVoice)
-                    CircleIconButton(CwIcons.Keyboard, "Quick replies and keyboard", Cw.Surface2, Cw.Text, onClick = onReplies)
-                    CircleIconButton(CwIcons.Feed, "Activity feed", Cw.Surface2, Cw.Text, onClick = onFeed)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                    CircleIconButton(CwIcons.Mic, "Speak a prompt", Cw.Clay, Cw.Black, enabled = canSend, onClick = onVoice)
+                    CircleIconButton(CwIcons.Keyboard, "Reply", Cw.Surface2, Cw.Text, enabled = canSend, onClick = onReplies)
+                    CircleIconButton(CwIcons.Feed, "What happened", Cw.Surface2, Cw.Text, onClick = onFeed)
                 }
             }
-            if (session.state == SessionStatus.WORKING && session.controllable.tmux) {
+            if (!canSend) {
+                item {
+                    BodyText(
+                        if (session.open) "Open in a terminal the watch can't type into. Start it with claude-watch run, or in Terminal.app."
+                        else "Can't send to this session right now.",
+                        color = Cw.TextFaint, size = 10.sp, lineHeight = 13.sp, inset = 30.dp,
+                    )
+                }
+            }
+            if (session.state == SessionStatus.WORKING && (session.controllable.tmux || session.controllable.terminal)) {
                 item {
                     PillButton(
                         if (armedStop) "Tap again to stop" else "Stop (Esc)",
@@ -133,23 +161,40 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
                     )
                 }
             }
-            note?.let { n -> item { Text(n, color = Cw.TextDim, fontSize = 11.sp) } }
+            note?.let { n -> item { BodyText(n, color = Cw.TextDim, size = 11.sp) } }
         }
     }
 }
 
+/** Claude's one-line summary of the session so far. */
+@Composable
+private fun SoFar(summary: String, pending: Boolean) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
+            .clip(RoundedCornerShape(14.dp)).background(Cw.Surface)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text("So far", color = Cw.ClayLight, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            summary.ifBlank { "Catching up on this session…" },
+            color = if (summary.isBlank()) Cw.TextFaint else Cw.TextSoft,
+            fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+        )
+        if (pending && summary.isNotBlank()) Text("updating…", color = Cw.TextFaint, fontSize = 9.sp)
+    }
+}
+
 private fun statusLine(s: Session): String = listOfNotNull(
-    Fmt.statusWord(s.state),
-    s.branch?.takeIf { it.isNotBlank() },
-    Fmt.duration(s.startedAt).takeIf { it.isNotBlank() && s.state == SessionStatus.WORKING }
-        ?: Fmt.ago(s.lastActivityAt).takeIf { it.isNotBlank() },
+    Fmt.statusWord(s.state, s.open),
+    if (s.state == SessionStatus.WORKING) Fmt.duration(s.startedAt).takeIf { it.isNotBlank() } else Fmt.ago(s.lastActivityAt).takeIf { it.isNotBlank() },
 ).joinToString(" · ")
 
 private fun headline(s: Session): String = when (s.state) {
     SessionStatus.NEEDS_PERMISSION -> s.activity?.takeIf { it.isNotBlank() } ?: "Waiting for your approval"
     SessionStatus.WAITING_INPUT -> "Waiting for your reply"
     SessionStatus.WORKING -> s.activity?.takeIf { it.isNotBlank() } ?: "Working"
-    SessionStatus.IDLE -> "Done"
+    SessionStatus.IDLE -> if (s.open) "Idle" else "Done"
     SessionStatus.ENDED -> "Session ended"
 }
 

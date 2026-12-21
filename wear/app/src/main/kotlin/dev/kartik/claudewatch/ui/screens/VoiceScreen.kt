@@ -98,11 +98,12 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
 
     ScreenScaffold {
         Column(
-            Modifier.fillMaxSize().padding(horizontal = 30.dp),
+            // Round screen: start below the clock, end well above the bottom edge.
+            Modifier.fillMaxSize().padding(start = 26.dp, end = 26.dp, top = 34.dp, bottom = 26.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         ) {
-            Text("Talk to $name", color = Cw.TextDim, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("Talk to $name", color = Cw.TextDim, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
             Bars(ui.levels, active = ui.phase == VoicePhase.Listening)
 
@@ -115,9 +116,9 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
             }
             when {
                 ui.bridgeSttError != null && ui.text.isBlank() -> {
-                    Text("Deepgram isn't set up on your Mac", color = Cw.Text, fontSize = 13.sp, textAlign = TextAlign.Center)
-                    Text(ui.bridgeSttError!!, color = Cw.TextFaint, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 2)
-                    PillButton("Use watch speech", modifier = Modifier.padding(top = 6.dp), background = Cw.Clay, color = Cw.Black, bold = true, onClick = ::launchWatchSpeech)
+                    Text("Mac voice isn't available", color = Cw.Text, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    Text(ui.bridgeSttError!!.substringBefore(". ").take(70), color = Cw.TextFaint, fontSize = 10.sp, lineHeight = 13.sp, textAlign = TextAlign.Center, maxLines = 2)
+                    PillButton("Use watch speech", modifier = Modifier.padding(top = 2.dp), background = Cw.Clay, color = Cw.Black, bold = true, onClick = ::launchWatchSpeech)
                 }
                 micDenied && ui.text.isBlank() -> {
                     Text("Microphone is off for Claude Watch", color = Cw.Text, fontSize = 13.sp, textAlign = TextAlign.Center)
@@ -125,15 +126,15 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
                 }
                 else -> Text(
                     if (transcript.isEmpty()) buildAnnotatedString { withStyle(SpanStyle(color = Cw.TextFaint)) { append("Listening…") } } else transcript,
-                    color = Cw.Text, fontSize = 15.sp, lineHeight = 20.sp, textAlign = TextAlign.Center,
-                    maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp),
+                    color = Cw.Text, fontSize = 14.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
+                    maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 190.dp),
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.padding(top = 8.dp)) {
-                CircleIconButton(CwIcons.Close, "Cancel", Cw.Surface2, Cw.Text, size = 48.dp) { vm.cancel(); onDone() }
+            Row(horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.padding(top = 4.dp)) {
+                CircleIconButton(CwIcons.Close, "Cancel", Cw.Surface2, Cw.Text, size = 44.dp) { vm.cancel(); onDone() }
                 CircleIconButton(
-                    CwIcons.Send, "Send prompt", Cw.Clay, Cw.Black, size = 48.dp, iconSize = 22.dp,
+                    CwIcons.Send, "Send prompt", Cw.Clay, Cw.Black, size = 44.dp, iconSize = 20.dp,
                     enabled = ui.text.isNotBlank() && ui.phase !in setOf(VoicePhase.Sending, VoicePhase.Finishing, VoicePhase.Sent),
                     onClick = vm::send,
                 )
@@ -142,7 +143,7 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
             Text(
                 footer(ui.phase, ui.engine, ui.error),
                 color = if (ui.phase == VoicePhase.Failed) Cw.Bad else Cw.TextFaint,
-                fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp),
+                fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 1,
             )
         }
     }
@@ -161,12 +162,12 @@ private fun footer(phase: VoicePhase, engine: String, error: String?): String = 
 @Composable
 private fun Bars(levels: List<Float>, active: Boolean) {
     Row(
-        modifier = Modifier.height(36.dp).padding(vertical = 2.dp),
+        modifier = Modifier.height(30.dp).padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         levels.forEach { level ->
-            val h by animateDpAsState((6 + 28 * (if (active) level else 0.15f)).dp, label = "bar")
+            val h by animateDpAsState((5 + 22 * (if (active) level else 0.15f)).dp, label = "bar")
             Box(Modifier.width(4.dp).height(h).clip(RoundedCornerShape(2.dp)).background(if (active) Cw.Clay else Cw.Surface2))
         }
     }

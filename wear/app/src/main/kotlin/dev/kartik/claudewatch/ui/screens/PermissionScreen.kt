@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -33,6 +34,7 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.Text
 import dev.kartik.claudewatch.AppGraph
 import dev.kartik.claudewatch.service.PermissionText
+import dev.kartik.claudewatch.ui.BodyText
 import dev.kartik.claudewatch.ui.CircleIconButton
 import dev.kartik.claudewatch.ui.CwIcons
 import dev.kartik.claudewatch.ui.CwList
@@ -107,42 +109,58 @@ fun PermissionScreen(graph: AppGraph, requestId: String, sessionIdHint: String?,
                     error?.let { e -> item { Text(e, color = Cw.Bad, fontSize = 11.sp, textAlign = TextAlign.Center) } }
                 }
             }
-            else -> CwList(autoCenterIndex = 2) {
-                item { Icon(CwIcons.Shield, null, tint = Cw.NeedsYou, modifier = Modifier.size(24.dp)) }
+            showDetail -> CwList {
+                // Full request (command with description, or the diff), scrollable; tap to go back.
+                item { BodyText("${req.sessionName.ifBlank { session?.displayName ?: "Claude" }} wants to ${PermissionText.verb(req.tool)}", color = Cw.Text, size = 13.sp, weight = FontWeight.SemiBold, inset = 26.dp) }
                 item {
                     Text(
-                        "${req.sessionName.ifBlank { session?.displayName ?: "Claude" }} wants to ${PermissionText.verb(req.tool)}",
-                        color = Cw.Text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                        req.detail.ifBlank { req.summary },
+                        color = Cw.Text, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 14.sp,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp).clip(RoundedCornerShape(8.dp))
+                            .background(Cw.Surface).clickable { showDetail = false }.padding(horizontal = 9.dp, vertical = 7.dp),
                     )
                 }
                 item {
-                    Text(
-                        if (showDetail && req.detail.isNotBlank()) req.detail else req.summary.ifBlank { req.detail },
-                        color = Cw.Text, fontSize = 13.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp,
-                        maxLines = if (showDetail) 30 else 4, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .widthIn(max = 220.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(Cw.Surface)
-                            .clickable { showDetail = !showDetail }
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                }
-                item {
-                    val where = session?.cwd?.let(Fmt::shortPath)
-                    Text(listOfNotNull(req.tool.ifBlank { null }, where).joinToString(" · "), color = Cw.TextMuted, fontSize = 11.sp, textAlign = TextAlign.Center)
-                }
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp), modifier = Modifier.padding(top = 4.dp)) {
-                        CircleIconButton(CwIcons.Close, "Deny", Cw.Surface2, Cw.Bad, size = 54.dp, iconSize = 22.dp, enabled = !busy) { respond(false) }
-                        CircleIconButton(CwIcons.Check, "Allow", Cw.Clay, Cw.Black, size = 54.dp, iconSize = 24.dp, enabled = !busy) { respond(true) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.padding(top = 6.dp)) {
+                        CircleIconButton(CwIcons.Close, "Deny", Cw.Surface2, Cw.Bad, size = 48.dp, iconSize = 20.dp, enabled = !busy) { respond(false) }
+                        CircleIconButton(CwIcons.Check, "Allow", Cw.Clay, Cw.Black, size = 48.dp, iconSize = 22.dp, enabled = !busy) { respond(true) }
                     }
                 }
-                item {
-                    Text(
-                        error ?: req.expiresAt?.let { "Goes back to the terminal in ${Fmt.countdown(it - now)}" } ?: "Also waiting in the terminal",
-                        color = if (error != null) Cw.Bad else Cw.TextFaint, fontSize = 10.sp, textAlign = TextAlign.Center,
-                    )
+            }
+            else -> Column(
+                // Sized for a round screen: content stays inside the circle, buttons sit where it's still wide.
+                Modifier.fillMaxSize().padding(start = 24.dp, end = 24.dp, top = 30.dp, bottom = 30.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            ) {
+                Text(
+                    "${req.sessionName.ifBlank { session?.displayName ?: "Claude" }} wants to ${PermissionText.verb(req.tool)}",
+                    color = Cw.Text, fontSize = 13.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    Fmt.permissionBody(req.tool, req.summary.ifBlank { req.detail }),
+                    color = Cw.Text, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp,
+                    maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Cw.Surface)
+                        .clickable { showDetail = true }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                )
+                val where = session?.cwd?.let(Fmt::shortPath)?.substringAfterLast('/')
+                Text(
+                    error ?: listOfNotNull(
+                        req.tool.ifBlank { null },
+                        where,
+                        req.expiresAt?.let { Fmt.countdown(it - now) },
+                    ).joinToString(" · "),
+                    color = if (error != null) Cw.Bad else Cw.TextFaint, fontSize = 10.sp, textAlign = TextAlign.Center, maxLines = 2,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), modifier = Modifier.padding(top = 2.dp)) {
+                    CircleIconButton(CwIcons.Close, "Deny", Cw.Surface2, Cw.Bad, size = 48.dp, iconSize = 20.dp, enabled = !busy) { respond(false) }
+                    CircleIconButton(CwIcons.Check, "Allow", Cw.Clay, Cw.Black, size = 48.dp, iconSize = 22.dp, enabled = !busy) { respond(true) }
                 }
             }
         }
