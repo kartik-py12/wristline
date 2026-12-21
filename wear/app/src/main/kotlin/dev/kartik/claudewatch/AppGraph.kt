@@ -41,10 +41,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * App-wide singletons and the glue between the protocol core and Android: lifecycle-driven
@@ -176,8 +180,40 @@ class AppGraph(val context: Context) {
                     }
                 }
                 ConnState.Idle -> { connectingSince = 0L; connectIfPaired() }
+                is ConnState.Retrying, is ConnState.Failed -> { connectingSince = 0L; rediscoverIfMoved() }
                 else -> connectingSince = 0L
             }
+        }
+    }
+
+    private var lastRediscover = 0L
+
+    /**
+     * The Mac's IP changes when it switches networks (seen: phone hotspot 10.65.111.85 -> home wifi
+     * 192.168.1.8), and the watch kept retrying the address it paired on. While unreachable, browse
+     * mDNS (at most once a minute) for the same Mac by bridgeId and move to its new address.
+     */
+    private suspend fun rediscoverIfMoved() {
+        val creds = _credentials.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastRediscover < REDISCOVER_EVERY_MS) return
+        lastRediscover = now
+        network.acquireWifi(NetworkBinder.HOLDER_DISCOVERY)
+        try {
+            val found = withTimeoutOrNull(12_000) {
+                nsd.discover().map { list -> list.firstOrNull { it.bridgeId == creds.bridgeId } }.filterNotNull().first()
+            }
+            if (found != null && (found.host != creds.host || found.port != creds.port)) {
+                Log.d("ClaudeWatch", "Mac moved to ${found.host}:${found.port}")
+                val moved = creds.copy(host = found.host, port = found.port)
+                secureStore.save(moved)
+                _credentials.value = moved
+                reconnectNow()
+            }
+        } catch (e: Exception) {
+            Log.w("ClaudeWatch", "rediscovery failed", e)
+        } finally {
+            network.releaseWifi(NetworkBinder.HOLDER_DISCOVERY)
         }
     }
 
@@ -271,6 +307,7 @@ class AppGraph(val context: Context) {
 
     companion object {
         private const val STUCK_CONNECTING_MS = 25_000L
+        private const val REDISCOVER_EVERY_MS = 60_000L
 
         fun get(context: Context): AppGraph = (context.applicationContext as ClaudeWatchApp).graph
 
