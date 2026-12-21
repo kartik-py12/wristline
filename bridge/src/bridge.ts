@@ -22,7 +22,7 @@ import { getDeepgramKey, NO_KEY_ERROR, SttStream } from "./deepgram.js";
 import { findRecentTranscripts } from "./discovery.js";
 import { gitBranch } from "./git.js";
 import { run } from "./exec.js";
-import { liveSessions } from "./liveness.js";
+import { liveSessionInfo, liveSessions } from "./liveness.js";
 import { log } from "./log.js";
 import { advertise, macDisplayName, type Advertisement } from "./mdns.js";
 import { PermissionManager, type PermissionOutcome } from "./permissions.js";
@@ -31,6 +31,7 @@ import { loadSdkRunner, type SdkLoader, type SdkRunner } from "./sdk.js";
 import { SessionStore, type Session, type SessionRecord, type WatchEvent } from "./sessions.js";
 import { createControlToken, loadState, saveState, type BridgeState, type PairedDevice } from "./state.js";
 import { clip, describeTool, plainText, shortModel } from "./text.js";
+import { TerminalApp } from "./terminal.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
 import { InsightService, type Insight } from "./insight.js";
 import { loadHistory, TranscriptTailer } from "./transcript.js";
@@ -51,6 +52,7 @@ export interface BridgeOptions {
   coalesceMs?: number;
   tailIntervalMs?: number;
   insights?: InsightService;
+  terminal?: TerminalApp;
 }
 
 interface PairWindow {
@@ -87,6 +89,8 @@ export class Bridge implements ConnectionHost {
   private startedAt = Date.now();
   private lastStopTs = new Map<string, number>();
   readonly insights: InsightService;
+  readonly terminal: TerminalApp;
+  private probedTty = new Map<string, boolean>();
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -99,6 +103,7 @@ export class Bridge implements ConnectionHost {
     this.tailer = new TranscriptTailer(this.store, opts.tailIntervalMs ?? 500);
     this.tmux = opts.tmux ?? new Tmux();
     this.insights = opts.insights ?? new InsightService();
+    this.terminal = opts.terminal ?? new TerminalApp();
   }
 
   get bridgeId(): string {
@@ -364,7 +369,7 @@ export class Bridge implements ConnectionHost {
 
   // ---------------------------------------------------------------- prompts
 
-  async sendPrompt(sessionId: unknown, text: unknown): Promise<{ ok: boolean; via?: "tmux" | "sdk"; error?: string }> {
+  async sendPrompt(sessionId: unknown, text: unknown): Promise<{ ok: boolean; via?: "tmux" | "sdk" | "terminal"; error?: string }> {
     const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
     if (!rec) return { ok: false, error: "Unknown session" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Empty prompt" };
@@ -387,6 +392,22 @@ export class Bridge implements ConnectionHost {
       rec.tmuxAlive = false;
       this.store.patch(rec.session.id, {});
     }
+    if (!rec.terminalTty && rec.livePid) await this.refreshLive();
+    if (rec.terminalTty && rec.livePid) {
+      if (rec.session.status === "needs_permission") {
+        return { ok: false, via: "terminal", error: "Session is waiting for a permission answer; answer that first" };
+      }
+      try {
+        await this.terminal.type(rec.terminalTty, text);
+        if (!rec.transcriptPath) this.store.addEvent(rec.session.id, { ts: Date.now(), kind: "user_prompt", text: clip(text, 500) });
+        return { ok: true, via: "terminal" };
+      } catch (e) {
+        rec.terminalTty = null;
+        this.probedTty.clear();
+        this.store.patch(rec.session.id, {});
+        return { ok: false, via: "terminal", error: (e as Error).message };
+      }
+    }
     const st = rec.session.status;
     if (this.sdk.available && (st === "idle" || st === "ended") && !rec.sdkRunning) {
       await this.refreshLive();
@@ -400,6 +421,8 @@ export class Bridge implements ConnectionHost {
     }
     if (!this.sdk.available) return { ok: false, error: "Session is not in tmux (start it with `claude-watch run`) and SDK delivery is unavailable" };
     if (rec.sdkRunning) return { ok: false, via: "sdk", error: "A headless run is already in progress for this session" };
+    if (rec.livePid)
+      return { ok: false, error: "This session is open in a terminal the bridge can't type into (only Terminal.app and tmux are supported). Start it with `claude-watch run`." };
     return { ok: false, error: "Session is open in a terminal outside tmux; it can't be typed into. Start sessions with `claude-watch run`, or wait until it is idle." };
   }
 
@@ -457,11 +480,21 @@ export class Bridge implements ConnectionHost {
     this.store.patch(sessionId, patch);
   }
 
-  async interrupt(sessionId: unknown): Promise<{ ok: boolean; via?: "tmux"; error?: string }> {
+  async interrupt(sessionId: unknown): Promise<{ ok: boolean; via?: "tmux" | "terminal"; error?: string }> {
     const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
     if (!rec) return { ok: false, error: "Unknown session" };
     const ref = paneRef(rec);
-    if (!ref || !(await this.tmux.paneAlive(ref))) return { ok: false, error: "Session is not running in tmux" };
+    if (!ref || !(await this.tmux.paneAlive(ref))) {
+      if (rec.terminalTty && rec.livePid) {
+        try {
+          await this.terminal.escape(rec.terminalTty);
+          return { ok: true, via: "terminal" };
+        } catch (e) {
+          return { ok: false, via: "terminal", error: (e as Error).message };
+        }
+      }
+      return { ok: false, error: "This session can't be stopped from the watch (not in tmux or Terminal.app)" };
+    }
     try {
       await this.tmux.sendEscape(ref);
       return { ok: true, via: "tmux" };
@@ -731,6 +764,18 @@ export class Bridge implements ConnectionHost {
       }
       this.store.patch(f.sessionId, { status: "idle", activity: "Idle" });
     }
+    // Sessions that are open but haven't written a transcript yet (nothing typed so far) only show up
+    // in Claude Code's pid files; without this they'd vanish from the watch after a bridge restart.
+    for (const [sid, live] of await liveSessionInfo(this.claudeDirPath)) {
+      if (this.store.get(sid) || this.removedAt.has(sid) || !live.cwd) continue;
+      if (live.cwd.includes("claude-watch-insight") || (live.kind && live.kind !== "interactive" && live.kind !== "bg")) continue; // our own helper runs
+      const rec = this.store.ensure(sid, { cwd: live.cwd, ts: live.startedAt });
+      rec.session.status = "waiting_input";
+      rec.session.activity = "Ready";
+      const b = await gitBranch(live.cwd);
+      if (b) rec.session.branch = b;
+      this.store.patch(sid, {});
+    }
     await this.refreshLive();
   }
 
@@ -743,6 +788,19 @@ export class Bridge implements ConnectionHost {
       let changed = pid !== rec.livePid || rec.session.open !== !!pid;
       rec.livePid = pid;
       rec.session.open = !!pid;
+      // Plain Terminal.app tab: prompts can be typed there.
+      let tty: string | null = null;
+      if (pid && !rec.tmuxPane) {
+        const t = await this.terminal.ttyOf(pid);
+        if (t) {
+          if (!this.probedTty.has(t)) this.probedTty.set(t, await this.terminal.hasTab(t));
+          if (this.probedTty.get(t)) tty = t;
+        }
+      }
+      if (tty !== rec.terminalTty) {
+        rec.terminalTty = tty;
+        changed = true;
+      }
       if (pid && !rec.tmuxPane) {
         // The pane comes from hook payloads and is lost when the bridge restarts. Find it again:
         // the pane's own process is claude (`claude-watch run`) or a shell above it.

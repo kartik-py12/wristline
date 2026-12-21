@@ -198,7 +198,7 @@ async function cmdStatus(): Promise<number> {
   for (const w of s.watches) console.log(`  ${w.deviceName}  ${w.ip}  since ${ago(w.connectedAt)}`);
   console.log(`\nSessions (${s.sessions.length}):`);
   for (const x of s.sessions) {
-    const ctl = [x.controllable.tmux ? "tmux" : "", x.controllable.sdk ? "sdk" : ""].filter(Boolean).join("+") || "view-only";
+    const ctl = [x.controllable.tmux ? "tmux" : "", x.controllable.terminal ? "terminal" : "", x.controllable.sdk ? "sdk" : ""].filter(Boolean).join("+") || "view-only";
     console.log(`  ${x.status.padEnd(16)} ${x.name}${x.branch ? ` [${x.branch}]` : ""}  ${x.activity || ""}  (${ctl}, ${ago(x.lastActivityAt)})  ${x.id}`);
   }
   if (s.pendingPermissions) console.log(`\nPending permission requests: ${s.pendingPermissions}`);

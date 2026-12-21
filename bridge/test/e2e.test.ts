@@ -56,6 +56,7 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
     CLAUDE_WATCH_NAME: "E2E Mac",
     CLAUDE_WATCH_PERMISSION_TIMEOUT: "30",
     CLAUDE_WATCH_INSIGHTS: "0",
+    CLAUDE_WATCH_TERMINAL: "0",
     CLAUDE_WATCH_KEYCHAIN_ITEM: "claude-watch-deepgram-test-none",
   };
   delete env.TMUX_PANE;

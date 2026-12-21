@@ -23,7 +23,7 @@ export interface Session {
   lastMessage: string;
   todos: Todo[];
   pendingPermissionId: string | null;
-  controllable: { tmux: boolean; sdk: boolean };
+  controllable: { tmux: boolean; sdk: boolean; terminal: boolean };
   model: string | null;
   /** A Claude Code process still has this session open (so idle means "paused", not "done"). */
   open: boolean;
@@ -67,6 +67,8 @@ export interface SessionRecord {
   sdkRunning: boolean;
   /** Pid of a running Claude Code process that has this session open (not one the bridge started). */
   livePid: number | null;
+  /** tty of that process when it runs in a Terminal.app tab (prompts can be typed there). */
+  terminalTty: string | null;
 }
 
 const MAX_EVENTS = 200;
@@ -116,7 +118,7 @@ export class SessionStore extends EventEmitter {
         lastMessage: "",
         todos: [],
         pendingPermissionId: null,
-        controllable: { tmux: false, sdk: false },
+        controllable: { tmux: false, sdk: false, terminal: false },
         model: null,
         open: false,
       },
@@ -133,6 +135,7 @@ export class SessionStore extends EventEmitter {
       toolInputs: new Map(),
       sdkRunning: false,
       livePid: null,
+      terminalTty: null,
     };
     this.recs.set(id, rec);
     this.refreshControllable(rec);
@@ -155,9 +158,11 @@ export class SessionStore extends EventEmitter {
 
   refreshControllable(rec: SessionRecord): void {
     const s = rec.session;
+    const tmux = !!rec.tmuxPane && rec.tmuxAlive;
     s.controllable = {
-      tmux: !!rec.tmuxPane && rec.tmuxAlive,
+      tmux,
       sdk: this.sdkAvailable && !rec.sdkRunning && !rec.livePid && (s.status === "idle" || s.status === "ended"),
+      terminal: !tmux && !!rec.livePid && !!rec.terminalTty,
     };
   }
 

@@ -1,4 +1,5 @@
 import { InsightService } from "../src/insight.js";
+import { TerminalApp } from "../src/terminal.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +13,7 @@ setQuiet(process.env.CLAUDE_WATCH_TEST_VERBOSE !== "1");
 
 // Tests must never find (and use) a real Deepgram key in this Mac's Keychain.
 process.env.CLAUDE_WATCH_KEYCHAIN_ITEM = "claude-watch-deepgram-test-none";
+process.env.CLAUDE_WATCH_TERMINAL = "0";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const FIXTURES = path.join(ROOT, "test", "fixtures");
@@ -62,6 +64,8 @@ export async function startBridge(opts: Partial<BridgeOptions> & { withTranscrip
     tailIntervalMs: 50,
     // Never spawn a real `claude` from tests.
     insights: new InsightService(async () => '{"summary":"Did things.","replies":["Run the tests"]}', false),
+    // Never script the real Terminal.app from tests (the test's own tty may be a real tab).
+    terminal: new TerminalApp(async () => ({ code: 1, stdout: "", stderr: "disabled in tests" }), false),
     ...opts,
   });
   await bridge.start();
