@@ -14,6 +14,8 @@ export interface SdkSendOptions {
   cwd: string;
   text: string;
   ask: SdkAsk;
+  /** Environment for the run (picks the Claude account); defaults to the bridge's own. */
+  env?: NodeJS.ProcessEnv;
   onDone: (err?: Error) => void;
 }
 
@@ -52,7 +54,7 @@ export async function loadSdkRunner(enabled: boolean, loader?: SdkLoader): Promi
             resume: o.sessionId,
             cwd: o.cwd || undefined,
             // Our PermissionRequest hook stays quiet in SDK runs (canUseTool asks the watch instead).
-            env: { ...process.env, CLAUDE_WATCH_SDK: "1" },
+            env: { ...(o.env ?? process.env), CLAUDE_WATCH_SDK: "1" },
             canUseTool: async (toolName: string, input: Record<string, unknown>, opts: { signal: AbortSignal }) => {
               const ans = await o.ask(toolName, input, opts?.signal ?? new AbortController().signal);
               return ans.allow

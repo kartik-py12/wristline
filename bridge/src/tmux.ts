@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import path from "node:path";
 import { run, type Runner } from "./exec.js";
+import { AccountStore } from "./accounts.js";
 
 const PANE_RE = /^%\d+$/;
 
@@ -82,7 +83,17 @@ export async function runInTmux(claudeArgs: string[]): Promise<number> {
   const cwd = process.cwd();
   const name = tmuxSessionName(cwd);
   const claudeBin = process.env.CLAUDE_WATCH_CLAUDE_BIN || "claude";
-  const cmd = [claudeBin, ...claudeArgs];
+  // Start on the active account, unless the caller already picked a folder with CLAUDE_CONFIG_DIR.
+  let envArgs: string[] = [];
+  if (!process.env.CLAUDE_CONFIG_DIR) {
+    try {
+      const st = new AccountStore();
+      envArgs = st.envArgs(st.active);
+    } catch {
+      /* no accounts file: plain claude */
+    }
+  }
+  const cmd = [...envArgs, claudeBin, ...claudeArgs];
   if (process.env.TMUX) {
     // Already inside tmux: create detached, then switch this client to it.
     const r = await run(tmux, ["new-session", "-d", "-s", name, "-c", cwd, "--", ...cmd]);

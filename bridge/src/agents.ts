@@ -83,9 +83,9 @@ export class BackgroundAgents {
   }
 
   /** Start a new background session in `cwd` with a first prompt. Returns its ids. */
-  create(cwd: string, prompt: string): Promise<{ id: string; sessionId: string | null }> {
+  create(cwd: string, prompt: string, env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; sessionId: string | null }> {
     return new Promise((resolve, reject) => {
-      const child = spawn(this.bin, ["--bg", prompt], { cwd, stdio: ["ignore", "pipe", "pipe"], env: process.env });
+      const child = spawn(this.bin, ["--bg", prompt], { cwd, stdio: ["ignore", "pipe", "pipe"], env });
       let out = "";
       let err = "";
       const t = setTimeout(() => child.kill(), 30_000);

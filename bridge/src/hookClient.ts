@@ -36,6 +36,8 @@ export async function runHook(event: string): Promise<void> {
   if (process.env.TMUX_PANE) payload._tmux_pane = process.env.TMUX_PANE;
   if (process.env.TMUX) payload._tmux_socket = process.env.TMUX.split(",")[0];
   if (process.env.CLAUDE_WATCH_SDK === "1") payload._sdk = true;
+  // Which account folder this Claude Code runs under ("" = the main one). A path, never a secret.
+  payload._config_dir = process.env.CLAUDE_CONFIG_DIR ?? "";
 
   const isPermission = event === "PermissionRequest";
   // Inside a headless SDK run started by the bridge, the SDK's canUseTool asks the watch instead.

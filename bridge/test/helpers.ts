@@ -51,7 +51,7 @@ export interface TestBridge {
 }
 
 export async function startBridge(opts: Partial<BridgeOptions> & { withTranscript?: boolean } = {}): Promise<TestBridge> {
-  const stateDir = tmpDir("state");
+  const stateDir = opts.stateDir ?? tmpDir("state");
   const { claudeDir, transcript } = makeClaudeDir(opts.withTranscript ?? false);
   const bridge = new Bridge({
     wsHost: "127.0.0.1",

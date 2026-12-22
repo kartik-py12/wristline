@@ -32,6 +32,8 @@ import { SessionStore, type Session, type SessionRecord, type WatchEvent } from 
 import { createControlToken, loadState, saveState, type BridgeState, type PairedDevice } from "./state.js";
 import { clip, describeTool, plainText, shortModel } from "./text.js";
 import { BackgroundAgents } from "./agents.js";
+import { AccountStore, defaultClaudeHome } from "./accounts.js";
+import { AccountsHub } from "./accountsHub.js";
 import { TerminalApp } from "./terminal.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
 import { InsightService, type Insight } from "./insight.js";
@@ -55,6 +57,7 @@ export interface BridgeOptions {
   insights?: InsightService;
   terminal?: TerminalApp;
   agents?: BackgroundAgents;
+  accounts?: AccountStore;
 }
 
 interface PairWindow {
@@ -94,6 +97,7 @@ export class Bridge implements ConnectionHost {
   readonly terminal: TerminalApp;
   private probedTty = new Map<string, { ok: boolean; at: number }>();
   readonly agents: BackgroundAgents;
+  readonly accounts: AccountsHub;
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -108,6 +112,21 @@ export class Bridge implements ConnectionHost {
     this.insights = opts.insights ?? new InsightService();
     this.terminal = opts.terminal ?? new TerminalApp();
     this.agents = opts.agents ?? new BackgroundAgents();
+    this.accounts = new AccountsHub({
+      store: this.store,
+      accounts: opts.accounts ?? new AccountStore(opts.stateDir ?? defaultStateDir(), opts.claudeDir ?? defaultClaudeHome()),
+      broadcast: (m) => this.broadcast(m),
+      refreshLive: () => this.refreshLive(),
+      paneAlive: async (rec) => {
+        const ref = paneRef(rec);
+        return !!ref && (await this.tmux.paneAlive(ref));
+      },
+      typeInPane: async (rec) => {
+        const ref = paneRef(rec);
+        if (!ref) throw new Error("not in tmux");
+        await this.tmux.sendPrompt(ref, "/exit");
+      },
+    });
   }
 
   get bridgeId(): string {
@@ -141,6 +160,7 @@ export class Bridge implements ConnectionHost {
     });
     this.store.on("event", (sessionId: string, event: WatchEvent) => {
       for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
+      this.accounts.onEvent(sessionId, event);
     });
     this.store.on("removed", (sessionId: string) => {
       this.tailer.untrack(sessionId);
@@ -172,6 +192,7 @@ export class Bridge implements ConnectionHost {
       this.every(60_000, () => void this.discover());
     }
     this.every(15_000, () => void this.sweep());
+    this.every(2_000, () => this.accounts.tick());
     if (this.opts.mdns !== false) this.ad = await advertise(this.wsPort, this.state.bridgeId, this.name);
     log.info(`Bridge ${this.state.bridgeId} "${this.name}" listening: watches on 0.0.0.0:${this.wsPort}${WS_PATH}, hooks on 127.0.0.1:${this.hookPort}`);
   }
@@ -179,6 +200,7 @@ export class Bridge implements ConnectionHost {
   async stop(): Promise<void> {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
+    this.accounts.close();
     this.ad?.stop();
     this.closePairWindow("bridge stopping");
     for (const c of [...this.conns]) c.close(1001, "bridge stopping");
@@ -340,6 +362,16 @@ export class Bridge implements ConnectionHost {
       case "session.history":
         void this.historyPage(m).then((r) => conn.send({ t: "session.history", id, ...r }));
         return;
+      case "accounts.list":
+        conn.send({ t: "accounts", id, ...this.accounts.view() });
+        return;
+      case "account.switch":
+        void this.accounts.switchTo(m.accountId, m.move).then((r) => {
+          const label = typeof m.accountId === "string" ? this.accounts.store.get(m.accountId)?.label : undefined;
+          log.info(`Watch switch -> ${label ?? "?"}: ${r.ok ? `done${r.moved.length ? `, moved ${r.moved.filter((x) => x.ok).length}/${r.moved.length}` : ""}` : `refused (${r.error})`}`);
+          conn.send({ t: "ack", id, ok: r.ok, ...(r.error ? { error: r.error } : {}), moved: r.moved });
+        });
+        return;
       case "session.unsubscribe":
         if (typeof m.sessionId === "string") conn.subs.delete(m.sessionId);
         return;
@@ -472,6 +504,7 @@ export class Bridge implements ConnectionHost {
       sessionId: id,
       cwd: rec.session.cwd,
       text,
+      env: this.accounts.activeEnv(),
       ask: (tool, input, signal) => this.askWatch(id, tool, input, signal),
       onDone: (err) => {
         rec.sdkRunning = false;
@@ -578,12 +611,12 @@ export class Bridge implements ConnectionHost {
     if (!this.recentProjects().some((p) => p.path === cwd)) return { ok: false, error: "Pick one of the folders the watch listed" };
     if (!this.agents.enabled) return { ok: false, error: "Background sessions are turned off on this Mac" };
     try {
-      const r = await this.agents.create(cwd, prompt);
+      const r = await this.agents.create(cwd, prompt, this.accounts.activeEnv());
       log.info(`Started background session ${r.id} in ${cwd} from the watch`);
       if (r.sessionId) {
         const rec = this.store.ensure(r.sessionId, { cwd });
         rec.agentId = r.id;
-        this.store.patch(r.sessionId, { status: "working", activity: "Starting…", lastActivityAt: Date.now() });
+        this.store.patch(r.sessionId, { status: "working", activity: "Starting…", lastActivityAt: Date.now(), account: this.accounts.store.activeId });
       }
       return { ok: true, via: "agent", ...(r.sessionId ? { sessionId: r.sessionId } : {}) };
     } catch (e) {
@@ -691,6 +724,7 @@ export class Bridge implements ConnectionHost {
     const hookTs = typeof p._ts === "number" ? p._ts : now;
     const rec = this.store.ensure(sid, { cwd: typeof p.cwd === "string" ? p.cwd : undefined });
     rec.hookSeen = true;
+    this.accounts.onHook(rec, { ...p, _event: ev });
     if (typeof p.cwd === "string" && p.cwd) this.store.setCwd(rec, p.cwd);
     if (typeof p.session_title === "string" && p.session_title.trim()) this.store.setName(rec, p.session_title);
     if (typeof p._tmux_pane === "string" && /^%\d+$/.test(p._tmux_pane)) {
@@ -1051,6 +1085,7 @@ export class Bridge implements ConnectionHost {
       watches: this.openConns().map((c) => ({ deviceId: c.deviceId, deviceName: c.deviceName, ip: c.ip, connectedAt: c.connectedAt })),
       pendingPermissions: this.permissions.list().length,
       sessions: this.store.list(),
+      accounts: this.accounts.view(),
     };
   }
 
@@ -1106,6 +1141,15 @@ export class Bridge implements ConnectionHost {
           if (!pending) return send(200, {});
           return send(200, await pending);
         }
+        case "POST /statusline":
+          return send(200, this.accounts.onStatusline(body));
+        case "GET /control/accounts":
+          return send(200, this.accounts.view());
+        case "POST /control/accounts/switch":
+          return send(200, await this.accounts.switchTo(body.accountId, body.move));
+        case "POST /control/accounts/changed":
+          this.accounts.tick();
+          return send(200, { ok: true });
         case "GET /control/status":
           return send(200, await this.status());
         case "POST /control/pair/open":
