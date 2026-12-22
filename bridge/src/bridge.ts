@@ -31,6 +31,7 @@ import { loadSdkRunner, type SdkLoader, type SdkRunner } from "./sdk.js";
 import { SessionStore, type Session, type SessionRecord, type WatchEvent } from "./sessions.js";
 import { createControlToken, loadState, saveState, type BridgeState, type PairedDevice } from "./state.js";
 import { clip, describeTool, plainText, shortModel } from "./text.js";
+import { BackgroundAgents } from "./agents.js";
 import { TerminalApp } from "./terminal.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
 import { InsightService, type Insight } from "./insight.js";
@@ -53,6 +54,7 @@ export interface BridgeOptions {
   tailIntervalMs?: number;
   insights?: InsightService;
   terminal?: TerminalApp;
+  agents?: BackgroundAgents;
 }
 
 interface PairWindow {
@@ -90,7 +92,8 @@ export class Bridge implements ConnectionHost {
   private lastStopTs = new Map<string, number>();
   readonly insights: InsightService;
   readonly terminal: TerminalApp;
-  private probedTty = new Map<string, boolean>();
+  private probedTty = new Map<string, { ok: boolean; at: number }>();
+  readonly agents: BackgroundAgents;
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -104,6 +107,7 @@ export class Bridge implements ConnectionHost {
     this.tmux = opts.tmux ?? new Tmux();
     this.insights = opts.insights ?? new InsightService();
     this.terminal = opts.terminal ?? new TerminalApp();
+    this.agents = opts.agents ?? new BackgroundAgents();
   }
 
   get bridgeId(): string {
@@ -179,6 +183,7 @@ export class Bridge implements ConnectionHost {
     this.closePairWindow("bridge stopping");
     for (const c of [...this.conns]) c.close(1001, "bridge stopping");
     this.permissions.close();
+    await this.agents.close();
     this.tailer.stop();
     this.store.close();
     await new Promise<void>((r) => (this.wss ? this.wss.close(() => r()) : r()));
@@ -326,6 +331,12 @@ export class Bridge implements ConnectionHost {
         if (!fresh) void this.pushInsight(rec.session.id);
         return;
       }
+      case "projects.list":
+        conn.send({ t: "projects", id, projects: this.recentProjects() });
+        return;
+      case "session.create":
+        void this.createSession(m).then((r) => conn.send({ t: "ack", id, ...r }));
+        return;
       case "session.history":
         void this.historyPage(m).then((r) => conn.send({ t: "session.history", id, ...r }));
         return;
@@ -369,7 +380,7 @@ export class Bridge implements ConnectionHost {
 
   // ---------------------------------------------------------------- prompts
 
-  async sendPrompt(sessionId: unknown, text: unknown): Promise<{ ok: boolean; via?: "tmux" | "sdk" | "terminal"; error?: string }> {
+  async sendPrompt(sessionId: unknown, text: unknown): Promise<{ ok: boolean; via?: "tmux" | "sdk" | "terminal" | "agent"; error?: string }> {
     const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
     if (!rec) return { ok: false, error: "Unknown session" };
     if (typeof text !== "string" || !text.trim()) return { ok: false, error: "Empty prompt" };
@@ -406,6 +417,21 @@ export class Bridge implements ConnectionHost {
         this.probedTty.clear();
         this.store.patch(rec.session.id, {});
         return { ok: false, via: "terminal", error: (e as Error).message };
+      }
+    }
+    if (!rec.agentId && rec.livePid) await this.refreshLive();
+    if (rec.agentId) {
+      if (rec.session.status === "needs_permission") {
+        return { ok: false, via: "agent", error: "Session is waiting for a permission answer; answer that first" };
+      }
+      const agent = await this.agents.find(rec.session.id);
+      if (agent) {
+        try {
+          await this.agents.send(agent, text);
+          return { ok: true, via: "agent" };
+        } catch (e) {
+          return { ok: false, via: "agent", error: (e as Error).message };
+        }
       }
     }
     const st = rec.session.status;
@@ -480,7 +506,7 @@ export class Bridge implements ConnectionHost {
     this.store.patch(sessionId, patch);
   }
 
-  async interrupt(sessionId: unknown): Promise<{ ok: boolean; via?: "tmux" | "terminal"; error?: string }> {
+  async interrupt(sessionId: unknown): Promise<{ ok: boolean; via?: "tmux" | "terminal" | "agent"; error?: string }> {
     const rec = typeof sessionId === "string" ? this.store.get(sessionId) : undefined;
     if (!rec) return { ok: false, error: "Unknown session" };
     const ref = paneRef(rec);
@@ -493,6 +519,15 @@ export class Bridge implements ConnectionHost {
           return { ok: false, via: "terminal", error: (e as Error).message };
         }
       }
+      const agent = rec.agentId ? await this.agents.find(rec.session.id) : undefined;
+      if (agent) {
+        try {
+          await this.agents.escape(agent);
+          return { ok: true, via: "agent" };
+        } catch (e) {
+          return { ok: false, via: "agent", error: (e as Error).message };
+        }
+      }
       return { ok: false, error: "This session can't be stopped from the watch (not in tmux or Terminal.app)" };
     }
     try {
@@ -500,6 +535,48 @@ export class Bridge implements ConnectionHost {
       return { ok: true, via: "tmux" };
     } catch (e) {
       return { ok: false, via: "tmux", error: (e as Error).message };
+    }
+  }
+
+  // ---------------------------------------------------------------- new sessions
+
+  /** Folders sessions ran in, most recent first: the choices for "New session" on the watch. */
+  recentProjects(): Array<{ path: string; name: string; lastUsed: number }> {
+    const seen = new Map<string, number>();
+    // Background sessions' folders count too (their cwd is where they were started).
+    for (const a of this.agents.cachedList()) if (a.cwd) seen.set(a.cwd, Math.max(seen.get(a.cwd) ?? 0, 1));
+    for (const r of this.store.all()) {
+      const p = r.session.cwd;
+      if (!p || p.includes("claude-watch-insight") || p.startsWith("/private/tmp") || p.startsWith("/tmp")) continue;
+      seen.set(p, Math.max(seen.get(p) ?? 0, r.session.lastActivityAt));
+    }
+    return [...seen.entries()]
+      .filter(([p]) => fs.existsSync(p))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 15)
+      .map(([p, t]) => ({ path: p, name: p.split("/").filter(Boolean).pop() ?? p, lastUsed: t }));
+  }
+
+  /** Start a Claude Code background session in a folder the watch picked, with a first prompt. */
+  private async createSession(m: Json): Promise<{ ok: boolean; via?: "agent"; sessionId?: string; error?: string }> {
+    const cwd = typeof m.cwd === "string" ? m.cwd : "";
+    const prompt = typeof m.prompt === "string" ? m.prompt.trim() : "";
+    if (!prompt) return { ok: false, error: "Say what the new session should do" };
+    if (prompt.length > MAX_PROMPT) return { ok: false, error: `Prompt too long (max ${MAX_PROMPT} chars)` };
+    // Only folders the bridge has seen sessions in: the watch can't start Claude anywhere else.
+    if (!this.recentProjects().some((p) => p.path === cwd)) return { ok: false, error: "Pick one of the folders the watch listed" };
+    if (!this.agents.enabled) return { ok: false, error: "Background sessions are turned off on this Mac" };
+    try {
+      const r = await this.agents.create(cwd, prompt);
+      log.info(`Started background session ${r.id} in ${cwd} from the watch`);
+      if (r.sessionId) {
+        const rec = this.store.ensure(r.sessionId, { cwd });
+        rec.agentId = r.id;
+        this.store.patch(r.sessionId, { status: "working", activity: "Starting…", lastActivityAt: Date.now() });
+      }
+      return { ok: true, via: "agent", ...(r.sessionId ? { sessionId: r.sessionId } : {}) };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
     }
   }
 
@@ -782,6 +859,21 @@ export class Bridge implements ConnectionHost {
   /** Mark sessions that a running Claude Code process (other than our own SDK runs) has open. */
   private async refreshLive(): Promise<void> {
     const live = await liveSessions(this.claudeDirPath);
+    const agents = new Map((await this.agents.list()).map((a) => [a.sessionId, a]));
+    for (const rec of this.store.all()) {
+      const a = agents.get(rec.session.id);
+      const id = a ? a.id : null;
+      if (id !== rec.agentId) {
+        rec.agentId = id;
+        this.store.patch(rec.session.id, {});
+      }
+      // Background sessions have real names ("pm2 ngrok setup"); folder names say little.
+      if (a?.name && !rec.customName) {
+        this.store.setName(rec, a.name);
+        rec.customName = false; // a later /rename (custom-title) still wins
+        this.store.patch(rec.session.id, {});
+      }
+    }
     let panes: Array<{ pane: string; pid: number }> | null = null;
     for (const rec of this.store.all()) {
       const pid = rec.sdkRunning ? null : (live.get(rec.session.id) ?? null);
@@ -798,8 +890,10 @@ export class Bridge implements ConnectionHost {
       if (pid && !rec.tmuxPane) {
         const t = await this.terminal.ttyOf(pid);
         if (t) {
-          if (!this.probedTty.has(t)) this.probedTty.set(t, await this.terminal.hasTab(t));
-          if (this.probedTty.get(t)) tty = t;
+          // A failed probe (Terminal busy, slow) is retried after a minute instead of sticking forever.
+          const p = this.probedTty.get(t);
+          if (!p || (!p.ok && Date.now() - p.at > 60_000)) this.probedTty.set(t, { ok: await this.terminal.hasTab(t), at: Date.now() });
+          if (this.probedTty.get(t)!.ok) tty = t;
         }
       }
       if (tty !== rec.terminalTty) {
