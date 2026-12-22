@@ -92,9 +92,9 @@ fun CircleIconButton(
     Box(
         modifier = Modifier
             .size(size)
+            .alpha(if (enabled) 1f else 0.35f) // before background, so the whole button dims
             .clip(CircleShape)
             .background(background)
-            .alpha(if (enabled) 1f else 0.4f)
             .clickable(enabled = enabled, role = Role.Button, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -117,10 +117,10 @@ fun PillButton(
     val shape = RoundedCornerShape(50)
     Box(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
             .clip(shape)
             .then(if (border != null) Modifier.border(border, shape) else Modifier)
             .background(background)
-            .alpha(if (enabled) 1f else 0.5f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,

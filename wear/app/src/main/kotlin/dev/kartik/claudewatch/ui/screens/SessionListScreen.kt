@@ -48,7 +48,7 @@ private const val PAGE = 10
  * different session than the one you aimed at.
  */
 @Composable
-fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () -> Unit, onRepair: () -> Unit) {
+fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () -> Unit, onRepair: () -> Unit, onNew: () -> Unit = {}) {
     val state by graph.core.state.collectAsState()
     val conn by graph.client.state.collectAsState()
     val creds by graph.credentials.collectAsState()
@@ -91,6 +91,10 @@ fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () 
                     }
                 }
             }
+        }
+
+        if (conn is ConnState.Connected) {
+            item { PillButton("+ New session", background = Cw.Surface2, color = Cw.ClayLight, bold = true, onClick = onNew) }
         }
 
         if (sessions.isEmpty()) {

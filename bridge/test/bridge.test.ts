@@ -379,7 +379,7 @@ test("SDK delivery for idle sessions routes canUseTool to the watch", async () =
     let list = await w.request({ t: "sessions.list" });
     const s = list.sessions.find((x: any) => x.id === SESSION_ID);
     assert.equal(s.status, "idle");
-    assert.deepEqual(s.controllable, { tmux: false, sdk: true, terminal: false });
+    assert.deepEqual(s.controllable, { tmux: false, sdk: true, terminal: false, agent: false });
     const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "push it" });
     assert.equal(ack.ok, true);
     assert.equal(ack.via, "sdk");
@@ -442,7 +442,7 @@ test("after a bridge restart, a live session is found again in its tmux pane", a
     await tb.bridge.discover();
     const w = await pairWatch(tb);
     const s = (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID);
-    assert.deepEqual(s.controllable, { tmux: true, sdk: false, terminal: false });
+    assert.deepEqual(s.controllable, { tmux: true, sdk: false, terminal: false, agent: false });
     const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "run the tests" });
     assert.deepEqual([ack.ok, ack.via], [true, "tmux"]);
     assert.deepEqual(sent, ["run the tests"]);
@@ -499,7 +499,7 @@ test("a live session in a Terminal.app tab gets prompts typed there (stubbed osa
     await tb.bridge.discover();
     const w = await pairWatch(tb);
     const s = (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID);
-    assert.deepEqual(s.controllable, { tmux: false, sdk: false, terminal: true });
+    assert.deepEqual(s.controllable, { tmux: false, sdk: false, terminal: true, agent: false });
     const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "run the\ntests" });
     assert.deepEqual([ack.ok, ack.via], [true, "terminal"]);
     const typed = calls.find((c) => c[0] === "osascript" && c[4] === "type")!;

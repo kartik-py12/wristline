@@ -203,7 +203,7 @@ private fun TodoRow(t: Todo) {
     val (dot, textColor) = when {
         t.isCompleted -> Cw.Good to Cw.TextMuted
         t.isInProgress -> Cw.Clay to Cw.Text
-        else -> Cw.Surface2 to Cw.TextMuted
+        else -> Cw.TextFaint to Cw.TextMuted
     }
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         Dot(dot, size = 7.dp)

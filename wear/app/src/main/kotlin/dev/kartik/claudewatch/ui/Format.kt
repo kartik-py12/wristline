@@ -56,6 +56,7 @@ object Fmt {
     fun sendPath(s: Session): String? = when {
         s.controllable.tmux -> "tmux"
         s.controllable.terminal -> "Terminal"
+        s.controllable.agent -> "background session"
         s.controllable.sdk -> "headless"
         else -> null
     }

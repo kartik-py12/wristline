@@ -42,6 +42,9 @@ import dev.kartik.claudewatch.protocol.HostPort
 import dev.kartik.claudewatch.ui.screens.ActivityFeedScreen
 import dev.kartik.claudewatch.ui.screens.DiscoveryScreen
 import dev.kartik.claudewatch.ui.screens.EditRepliesScreen
+import dev.kartik.claudewatch.ui.screens.NewSessionScreen
+import dev.kartik.claudewatch.ui.screens.SummaryScreen
+import dev.kartik.claudewatch.voice.VoiceViewModel
 import dev.kartik.claudewatch.ui.screens.PairingScreen
 import dev.kartik.claudewatch.ui.screens.QuickRepliesScreen
 import dev.kartik.claudewatch.ui.screens.SessionDetailScreen
@@ -60,12 +63,15 @@ object Routes {
     const val VOICE = "voice/{id}"
     const val SETTINGS = "settings"
     const val EDIT_REPLIES = "settings/replies"
+    const val NEW = "new"
+    const val SUMMARY = "summary/{id}"
 
     fun pair(t: HostPort, name: String) = "pair/${Uri.encode(t.host)}/${t.port}/${Uri.encode(name)}"
     fun session(id: String) = "session/${Uri.encode(id)}"
     fun feed(id: String) = "feed/${Uri.encode(id)}"
     fun replies(id: String) = "replies/${Uri.encode(id)}"
     fun voice(id: String) = "voice/${Uri.encode(id)}"
+    fun summary(id: String) = "summary/${Uri.encode(id)}"
 }
 
 @Composable
@@ -102,6 +108,7 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                         onOpen = { nav.navigate(Routes.session(it)) },
                         onSettings = { nav.navigate(Routes.SETTINGS) },
                         onRepair = { nav.navigate(Routes.DISCOVER) },
+                        onNew = { nav.navigate(Routes.NEW) },
                     )
                 }
                 composable(Routes.SESSION) { entry ->
@@ -111,6 +118,7 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                         onVoice = { nav.navigate(Routes.voice(id)) },
                         onReplies = { nav.navigate(Routes.replies(id)) },
                         onFeed = { nav.navigate(Routes.feed(id)) },
+                        onSummary = { nav.navigate(Routes.summary(id)) },
                     )
                 }
                 composable(Routes.FEED) { entry -> ActivityFeedScreen(graph, entry.arguments?.getString("id").orEmpty()) }
@@ -132,6 +140,14 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                     )
                 }
                 composable(Routes.EDIT_REPLIES) { EditRepliesScreen(graph) }
+                composable(Routes.NEW) {
+                    NewSessionScreen(
+                        graph,
+                        onSpeak = { path -> nav.navigate(Routes.voice(VoiceViewModel.NEW_SESSION_PREFIX + path)) { popUpTo(Routes.NEW) { inclusive = true } } },
+                        onStarted = { nav.popBackStack() },
+                    )
+                }
+                composable(Routes.SUMMARY) { entry -> SummaryScreen(graph, entry.arguments?.getString("id").orEmpty()) }
             }
         }
     }
@@ -188,7 +204,7 @@ fun CwList(
 
 /** Black-to-clear fades at the top (under the clock) and bottom of a round screen. */
 @Composable
-fun EdgeFade(top: Dp = 30.dp, bottom: Dp = 26.dp) {
+fun EdgeFade(top: Dp = 36.dp, bottom: Dp = 26.dp) {
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxWidth().height(top).align(Alignment.TopCenter)

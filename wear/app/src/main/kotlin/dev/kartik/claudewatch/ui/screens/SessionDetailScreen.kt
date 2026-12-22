@@ -2,6 +2,7 @@ package dev.kartik.claudewatch.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +51,7 @@ import kotlinx.coroutines.launch
  * (ring at the edge), Claude's "so far" summary, last words, then the actions.
  */
 @Composable
-fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit, onReplies: () -> Unit, onFeed: () -> Unit) {
+fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit, onReplies: () -> Unit, onFeed: () -> Unit, onSummary: () -> Unit = {}) {
     DisposableEffect(sessionId) {
         val release = graph.watchSession(sessionId)
         onDispose { release() }
@@ -102,7 +103,7 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
                 item { BodyText(line, color = Cw.ClayLight, size = 12.sp, maxLines = 2, inset = 22.dp) }
             }
             if (insight != null && (insight.summary.isNotBlank() || insight.pending)) {
-                item { SoFar(insight.summary, insight.pending) }
+                item { SoFar(insight.summary, insight.pending, onSummary) }
             }
             session.lastMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                 item {
@@ -168,18 +169,19 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
 
 /** Claude's one-line summary of the session so far. */
 @Composable
-private fun SoFar(summary: String, pending: Boolean) {
+private fun SoFar(summary: String, pending: Boolean, onOpen: () -> Unit) {
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp)
             .clip(RoundedCornerShape(14.dp)).background(Cw.Surface)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .clickable(onClick = onOpen)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("So far", color = Cw.ClayLight, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text("So far · tap to read", color = Cw.ClayLight, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
         Text(
             summary.ifBlank { "Catching up on this session…" },
-            color = if (summary.isBlank()) Cw.TextFaint else Cw.TextSoft,
-            fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 4, overflow = TextOverflow.Ellipsis,
+            color = if (summary.isBlank()) Cw.TextFaint else Cw.Text,
+            fontSize = 13.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, maxLines = 5, overflow = TextOverflow.Ellipsis,
         )
         if (pending && summary.isNotBlank()) Text("updating…", color = Cw.TextFaint, fontSize = 9.sp)
     }

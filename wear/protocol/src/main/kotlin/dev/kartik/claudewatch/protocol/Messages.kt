@@ -31,7 +31,11 @@ data class Todo(
 }
 
 @Serializable
-data class Controllable(val tmux: Boolean = false, val sdk: Boolean = false, val terminal: Boolean = false)
+data class Controllable(val tmux: Boolean = false, val sdk: Boolean = false, val terminal: Boolean = false, val agent: Boolean = false)
+
+/** A folder on the Mac where sessions ran: a choice for "New session". */
+@Serializable
+data class Project(val path: String = "", val name: String = "", val lastUsed: Long = 0)
 
 @Serializable
 data class Session(
@@ -107,7 +111,8 @@ sealed interface Inbound {
     data class SessionRemoved(val sessionId: String) : Inbound
     data class Permission(val request: PermissionRequest) : Inbound
     data class PermissionResolved(val requestId: String, val decision: String, val by: String) : Inbound
-    data class Ack(val id: String?, val ok: Boolean, val via: String?, val error: String?) : Inbound { override val replyTo get() = id }
+    data class Ack(val id: String?, val ok: Boolean, val via: String?, val error: String?, val sessionId: String? = null) : Inbound { override val replyTo get() = id }
+    data class Projects(val id: String?, val projects: List<Project>) : Inbound { override val replyTo get() = id }
     data class Insight(val id: String?, val sessionId: String, val summary: String, val replies: List<String>, val pending: Boolean, val failed: Boolean) : Inbound {
         override val replyTo get() = id
     }
@@ -163,7 +168,8 @@ object Wire {
                     ),
                 )
                 "permission.resolved" -> Inbound.PermissionResolved(o.reqStr("requestId"), o.str("decision") ?: "", o.str("by") ?: "")
-                "ack" -> Inbound.Ack(o.str("id"), o.bool("ok") ?: false, o.str("via"), o.str("error"))
+                "ack" -> Inbound.Ack(o.str("id"), o.bool("ok") ?: false, o.str("via"), o.str("error"), o.str("sessionId"))
+                "projects" -> Inbound.Projects(o.str("id"), decodeList(o["projects"]))
                 "session.insight" -> Inbound.Insight(
                     o.str("id"),
                     o.reqStr("sessionId"),
@@ -216,6 +222,8 @@ object Out {
     fun subscribe(id: String, sessionId: String) = msg("session.subscribe") { put("id", id); put("sessionId", sessionId) }
     fun unsubscribe(sessionId: String) = msg("session.unsubscribe") { put("sessionId", sessionId) }
     fun insight(id: String, sessionId: String) = msg("session.insight") { put("id", id); put("sessionId", sessionId) }
+    fun projectsList(id: String) = msg("projects.list") { put("id", id) }
+    fun sessionCreate(id: String, cwd: String, prompt: String) = msg("session.create") { put("id", id); put("cwd", cwd); put("prompt", prompt) }
     fun history(id: String, sessionId: String, before: Long?, limit: Int = 40) = msg("session.history") {
         put("id", id)
         put("sessionId", sessionId)
