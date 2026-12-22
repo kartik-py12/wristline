@@ -79,8 +79,10 @@ fun PairingScreen(graph: AppGraph, target: HostPort, name: String, onPaired: () 
                     )
                     Text(
                         ui.code.display,
-                        color = Cw.Text, fontSize = 32.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp, modifier = Modifier.padding(vertical = 6.dp),
+                        // 9 monospace chars at 32 sp (~173 dp) wrapped onto two clipped lines on a 480 px round
+                        // screen; 26 sp on one line fits with room to spare.
+                        color = Cw.Text, fontSize = 26.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+                        maxLines = 1, softWrap = false, modifier = Modifier.padding(vertical = 6.dp),
                     )
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         StatusDot(Cw.Clay, pulsing = true)

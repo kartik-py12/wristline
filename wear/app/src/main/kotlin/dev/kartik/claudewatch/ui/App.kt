@@ -188,7 +188,7 @@ fun CwList(
 
 /** Black-to-clear fades at the top (under the clock) and bottom of a round screen. */
 @Composable
-fun EdgeFade(top: Dp = 30.dp, bottom: Dp = 26.dp) {
+fun EdgeFade(top: Dp = 36.dp, bottom: Dp = 26.dp) {
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxWidth().height(top).align(Alignment.TopCenter)

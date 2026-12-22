@@ -785,6 +785,11 @@ export class Bridge implements ConnectionHost {
     let panes: Array<{ pane: string; pid: number }> | null = null;
     for (const rec of this.store.all()) {
       const pid = rec.sdkRunning ? null : (live.get(rec.session.id) ?? null);
+      // Known only from a pid file (no transcript, no hook) and the process is gone: nothing to show.
+      if (!pid && rec.livePid && !rec.transcriptPath && !rec.hookSeen) {
+        this.store.remove(rec.session.id);
+        continue;
+      }
       let changed = pid !== rec.livePid || rec.session.open !== !!pid;
       rec.livePid = pid;
       rec.session.open = !!pid;

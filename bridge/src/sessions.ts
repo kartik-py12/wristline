@@ -143,8 +143,12 @@ export class SessionStore extends EventEmitter {
     return rec;
   }
 
+  /**
+   * The session's folder is where it started. Later transcript lines and hooks carry the folder of
+   * the last command (`cd` inside Bash), which renamed sessions on the watch as Claude moved around.
+   */
   setCwd(rec: SessionRecord, cwd: string): void {
-    if (!cwd || rec.session.cwd === cwd) return;
+    if (!cwd || rec.session.cwd) return;
     rec.session.cwd = cwd;
     if (!rec.customName) rec.session.name = path.basename(cwd) || cwd;
   }
