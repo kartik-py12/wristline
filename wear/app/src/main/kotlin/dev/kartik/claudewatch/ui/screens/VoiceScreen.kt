@@ -63,7 +63,8 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
     val vm = viewModel(key = "voice-$sessionId") { VoiceViewModel(graph, sessionId) }
     val ui by vm.ui.collectAsState()
     val state by graph.core.state.collectAsState()
-    val name = state.sessions[sessionId]?.displayName ?: "session"
+    val name = if (sessionId.startsWith(VoiceViewModel.NEW_SESSION_PREFIX)) "a new session in ${sessionId.substringAfterLast('/')}"
+    else state.sessions[sessionId]?.displayName ?: "session"
     val context = LocalContext.current
     var micDenied by remember { mutableStateOf(false) }
 
