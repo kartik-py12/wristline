@@ -344,10 +344,17 @@ export class Bridge implements ConnectionHost {
         if (typeof m.sessionId === "string") conn.subs.delete(m.sessionId);
         return;
       case "prompt.send":
-        void this.sendPrompt(m.sessionId, m.text).then((r) => conn.send({ t: "ack", id, ...r }));
+        void this.sendPrompt(m.sessionId, m.text).then((r) => {
+          // What the watch did, never what it said.
+          log.info(`Watch prompt -> "${this.store.get(String(m.sessionId))?.session.name ?? "?"}": ${r.ok ? `sent via ${r.via}` : `refused (${r.error})`}`);
+          conn.send({ t: "ack", id, ...r });
+        });
         return;
       case "session.interrupt":
-        void this.interrupt(m.sessionId).then((r) => conn.send({ t: "ack", id, ...r }));
+        void this.interrupt(m.sessionId).then((r) => {
+          log.info(`Watch stop -> "${this.store.get(String(m.sessionId))?.session.name ?? "?"}": ${r.ok ? `sent via ${r.via}` : `refused (${r.error})`}`);
+          conn.send({ t: "ack", id, ...r });
+        });
         return;
       case "permission.respond": {
         const decision = m.decision === "allow" ? "allow" : m.decision === "deny" ? "deny" : null;
@@ -356,11 +363,15 @@ export class Bridge implements ConnectionHost {
           return;
         }
         const ok = this.permissions.respond(m.requestId, decision, typeof m.message === "string" ? m.message.slice(0, 500) : undefined);
+        log.info(`Watch ${decision} for a permission request: ${ok ? "applied" : "too late"}`);
         conn.send({ t: "ack", id, ok, ...(ok ? {} : { error: "This request was already answered or expired" }) });
         return;
       }
       case "stt.start":
-        void this.sttStart(conn, m).then((r) => conn.send({ t: "ack", id, ...r }));
+        void this.sttStart(conn, m).then((r) => {
+          log.info(`Watch voice: ${r.ok ? "Deepgram stream open" : `refused (${r.error})`}`);
+          conn.send({ t: "ack", id, ...r });
+        });
         return;
       case "stt.audio": {
         const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
