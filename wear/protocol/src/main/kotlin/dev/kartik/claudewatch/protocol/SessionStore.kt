@@ -17,7 +17,14 @@ data class WatchState(
     val insights: Map<String, InsightState> = emptyMap(),
     /** Whether older history exists before the oldest event we hold, per session (unknown = absent). */
     val historyMore: Map<String, Boolean> = emptyMap(),
+    /** Claude accounts on the Mac with their usage (empty until the bridge sends them). */
+    val accounts: List<Account> = emptyList(),
+    val activeAccountId: String? = null,
 ) {
+    val activeAccount: Account? get() = accounts.firstOrNull { it.id == activeAccountId } ?: accounts.firstOrNull { it.active }
+
+    fun account(id: String?): Account? = id?.let { a -> accounts.firstOrNull { it.id == a } }
+
     /** Needs-you first, then working, then done; most recent activity first inside each group. */
     val sortedSessions: List<Session>
         get() = sessions.values.sortedWith(
@@ -51,6 +58,7 @@ sealed interface Signal {
     data class PermissionGone(val requestId: String, val decision: String, val by: String) : Signal
     data class NeedsInput(val session: Session) : Signal
     data class Done(val session: Session) : Signal
+    data class Usage(val alert: UsageAlert) : Signal
 }
 
 /** Pure reducer from bridge messages to [WatchState]. Thread-safe via atomic StateFlow updates. */
@@ -117,6 +125,12 @@ class SessionStore {
                         permissions = s.permissions - msg.requestId,
                         resolved = (s.resolved + (msg.requestId to msg)).entries.toList().takeLast(20).associate { it.toPair() },
                     )
+                }
+                is Inbound.Accounts -> s.copy(accounts = msg.accounts, activeAccountId = msg.activeId ?: msg.accounts.firstOrNull { it.active }?.id)
+                is Inbound.AccountsUpdated -> s.copy(accounts = msg.accounts, activeAccountId = msg.activeId ?: msg.accounts.firstOrNull { it.active }?.id)
+                is Inbound.AccountAlertMsg -> {
+                    signals += Signal.Usage(msg.alert)
+                    s
                 }
                 else -> s
             }

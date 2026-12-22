@@ -81,6 +81,8 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 | `stt.start` | `id, streamId, sampleRate:16000, encoding:"linear16", channels:1, language?` | `ack` |
 | `stt.audio` | `streamId, data:<b64 PCM16LE>` (~100 ms chunks) | none |
 | `stt.stop` | `streamId` | final `stt.result` then `stt.end` |
+| `accounts.list` | `id` | `accounts` |
+| `account.switch` | `id, accountId, move?: sessionId[]` | `ack {id, ok, error?, moved: [{sessionId, ok, error?}]}` |
 
 ### Bridge -> watch
 | t | fields |
@@ -96,6 +98,9 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 | `ack` | `id, ok, via?, error?` |
 | `stt.result` | `streamId, text, isFinal` |
 | `stt.end` | `streamId` |
+| `accounts` | `id, accounts: Account[], activeId` |
+| `accounts.updated` | `accounts: Account[], activeId` (broadcast on any change) |
+| `account.alert` | `accountId, label, window:"five_hour"|"seven_day", level:80|95|100, pct, resetsAt, suggest:{id,label}|null` (broadcast) |
 | `error` | `code, message, id?` |
 
 ### Session
@@ -113,7 +118,26 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
   "todos": [{"content":"Add login route","status":"completed"|"in_progress"|"pending"}],
   "pendingPermissionId": null,
   "controllable": {"tmux": true, "sdk": true},
-  "model": "opus"                  // if known
+  "model": "opus",                 // if known
+  "account": "main",               // Claude account id it runs on, null if unknown
+  "limited": false                 // the last turn was stopped by a usage limit
+}
+```
+
+### Account
+```json
+{
+  "id": "work-2",                   // "main" is ~/.claude
+  "label": "Work 2",
+  "email": "k@example.com",         // from Claude Code's config file, null if unknown
+  "active": true,                   // new sessions start on it
+  "loggedIn": true,
+  "fiveHour": {"pct": 71.4, "resetsAt": 1766230000000} | null,  // pct 0-100, resetsAt epoch ms
+  "sevenDay": {"pct": 40, "resetsAt": 1766700000000} | null,
+  "updatedAt": 1766217000000 | null, // last reading
+  "limited": false,
+  "limitedUntil": null,             // epoch ms when limited
+  "sessions": 2                     // open sessions on it
 }
 ```
 

@@ -39,7 +39,9 @@ import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import dev.kartik.claudewatch.AppGraph
 import dev.kartik.claudewatch.protocol.HostPort
+import dev.kartik.claudewatch.ui.screens.AccountsScreen
 import dev.kartik.claudewatch.ui.screens.ActivityFeedScreen
+import dev.kartik.claudewatch.ui.screens.SwitchAccountScreen
 import dev.kartik.claudewatch.ui.screens.DiscoveryScreen
 import dev.kartik.claudewatch.ui.screens.EditRepliesScreen
 import dev.kartik.claudewatch.ui.screens.NewSessionScreen
@@ -65,6 +67,8 @@ object Routes {
     const val EDIT_REPLIES = "settings/replies"
     const val NEW = "new"
     const val SUMMARY = "summary/{id}"
+    const val ACCOUNTS = "accounts"
+    const val SWITCH = "accounts/switch/{id}"
 
     fun pair(t: HostPort, name: String) = "pair/${Uri.encode(t.host)}/${t.port}/${Uri.encode(name)}"
     fun session(id: String) = "session/${Uri.encode(id)}"
@@ -72,10 +76,17 @@ object Routes {
     fun replies(id: String) = "replies/${Uri.encode(id)}"
     fun voice(id: String) = "voice/${Uri.encode(id)}"
     fun summary(id: String) = "summary/${Uri.encode(id)}"
+    fun switchAccount(id: String) = "accounts/switch/${Uri.encode(id)}"
 }
 
 @Composable
-fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () -> Unit) {
+fun ClaudeWatchApp(
+    graph: AppGraph,
+    openSessionId: String?,
+    onOpenedSession: () -> Unit,
+    openSwitchTo: String? = null,
+    onOpenedSwitch: () -> Unit = {},
+) {
     ClaudeWatchTheme {
         AppScaffold {
             val nav = rememberSwipeDismissableNavController()
@@ -88,6 +99,15 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                 if (openSessionId != null && creds != null) {
                     nav.navigate(Routes.session(openSessionId)) { launchSingleTop = true }
                     onOpenedSession()
+                }
+            }
+
+            LaunchedEffect(openSwitchTo, creds) {
+                if (openSwitchTo != null && creds != null) {
+                    // From a usage alert: "" opens the list, an id opens the switch for that account.
+                    nav.navigate(Routes.ACCOUNTS) { launchSingleTop = true }
+                    if (openSwitchTo.isNotEmpty()) nav.navigate(Routes.switchAccount(openSwitchTo))
+                    onOpenedSwitch()
                 }
             }
 
@@ -109,7 +129,14 @@ fun ClaudeWatchApp(graph: AppGraph, openSessionId: String?, onOpenedSession: () 
                         onSettings = { nav.navigate(Routes.SETTINGS) },
                         onRepair = { nav.navigate(Routes.DISCOVER) },
                         onNew = { nav.navigate(Routes.NEW) },
+                        onAccounts = { nav.navigate(Routes.ACCOUNTS) },
                     )
+                }
+                composable(Routes.ACCOUNTS) {
+                    AccountsScreen(graph, onPick = { nav.navigate(Routes.switchAccount(it)) })
+                }
+                composable(Routes.SWITCH) { entry ->
+                    SwitchAccountScreen(graph, entry.arguments?.getString("id").orEmpty(), onDone = { nav.popBackStack() })
                 }
                 composable(Routes.SESSION) { entry ->
                     val id = entry.arguments?.getString("id").orEmpty()

@@ -269,6 +269,10 @@ class AppGraph(val context: Context) {
                 haptics.done()
                 if (!_foreground.value) notifier.showSessionUpdate(signal.session, needsInput = false)
             }
+            is Signal.Usage -> {
+                haptics.usageAlert()
+                notifier.showUsageAlert(signal.alert, dev.kartik.claudewatch.ui.screens.AccountFmt.clock(signal.alert.resetsAt))
+            }
         }
     }
 

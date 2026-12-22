@@ -18,6 +18,7 @@ import dev.kartik.claudewatch.PermissionActivity
 import dev.kartik.claudewatch.R
 import dev.kartik.claudewatch.protocol.PermissionRequest
 import dev.kartik.claudewatch.protocol.Session
+import dev.kartik.claudewatch.protocol.UsageAlert
 
 class Notifier(private val context: Context) {
     private val nm = NotificationManagerCompat.from(context)
@@ -105,6 +106,34 @@ class Notifier(private val context: Context) {
         notifySafe(ID_SESSION_BASE + (session.id.hashCode() and 0xffff), n)
     }
 
+    /** An account crossed 80/95% or hit its limit. Tapping opens the switch to the roomiest other account. */
+    fun showUsageAlert(alert: UsageAlert, resetText: String) {
+        val title = when {
+            alert.level >= 100 -> "${alert.label} is at its ${alert.windowName} limit"
+            else -> "${alert.label} has used ${alert.pct.toInt()}% of its ${alert.windowName} limit"
+        }
+        val body = listOfNotNull(
+            resetText.takeIf { it.isNotBlank() }?.let { "Back $it" },
+            alert.suggestLabel?.let { "$it has the most left" },
+        ).joinToString(". ")
+        val i = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(MainActivity.EXTRA_SWITCH_ACCOUNT, alert.suggestId ?: "")
+        }
+        val open = PendingIntent.getActivity(context, ID_USAGE_BASE + (alert.accountId.hashCode() and 0xfff), i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val n = NotificationCompat.Builder(context, CH_SESSIONS)
+            .setSmallIcon(R.drawable.ic_complication)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentIntent(open)
+            .apply { alert.suggestLabel?.let { addAction(0, "Switch to $it", open) } }
+            .setAutoCancel(true)
+            .setSilent(true)
+            .build()
+        notifySafe(ID_USAGE_BASE + (alert.accountId.hashCode() and 0xfff), n)
+    }
+
     private fun openApp(requestCode: Int, sessionId: String? = null): PendingIntent {
         val i = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -129,6 +158,7 @@ class Notifier(private val context: Context) {
         const val ID_CONNECTION = 1
         private const val ID_PERMISSION_BASE = 0x10000
         private const val ID_SESSION_BASE = 0x20000
+        private const val ID_USAGE_BASE = 0x30000
     }
 }
 
