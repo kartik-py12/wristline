@@ -98,12 +98,12 @@ wristline install-hooks       # shows a diff of ~/.claude/settings.json, asks y/
 wristline start               # leave this running
 ```
 
-**2. Watch app.** Download `claude-watch-<version>.apk` from the [latest release](https://github.com/kartik-py12/wristline/releases/latest), then install it over wireless ADB (turn on **Developer options > ADB debugging** and **Wireless debugging** on the watch first):
+**2. Watch app.** Download `wristline-<version>.apk` from the [latest release](https://github.com/kartik-py12/wristline/releases/latest), then install it over wireless ADB (turn on **Developer options > ADB debugging** and **Wireless debugging** on the watch first):
 
 ```bash
 adb pair <watch-ip>:<pair-port>        # 6-digit code from "Pair new device" on the watch
 adb connect <watch-ip>:<port>          # port from the main Wireless debugging screen
-adb install -r claude-watch-<version>.apk
+adb install -r wristline-<version>.apk
 ```
 
 **3. Pair.** Open the app on the watch, pick your Mac (or type its address), then on the Mac run `wristline pair` and type the code the watch shows.

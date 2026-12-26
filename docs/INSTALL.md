@@ -32,14 +32,14 @@ Get **Wristline** running: the Wear OS app on a Samsung Galaxy Watch7 LTE, plus 
 
 ### Easiest: download a prebuilt APK
 
-Download `claude-watch-<version>.apk` from the [GitHub Releases page](https://github.com/kartik-py12/wristline/releases/latest). For a build of the latest `main` that isn't released yet, open the newest successful [build workflow run](https://github.com/kartik-py12/wristline/actions/workflows/build.yml) and download its `claude-watch-debug-apk` artifact (a zip with the APK inside; you need to be signed in to GitHub). With a prebuilt APK you only need adb (`brew install --cask android-platform-tools`); skip to section 2 and use the downloaded file's path in the `adb install` command.
+Download `wristline-<version>.apk` from the [GitHub Releases page](https://github.com/kartik-py12/wristline/releases/latest). For a build of the latest `main` that isn't released yet, open the newest successful [build workflow run](https://github.com/kartik-py12/wristline/actions/workflows/build.yml) and download its `wristline-debug-apk` artifact (a zip with the APK inside; you need to be signed in to GitHub). With a prebuilt APK you only need adb (`brew install --cask android-platform-tools`); skip to section 2 and use the downloaded file's path in the `adb install` command.
 
 To build it yourself instead, use option A or B.
 
 ### Option A: Android Studio (easiest the first time)
 
 1. Install Android Studio: `brew install --cask android-studio`, or download it from <https://developer.android.com/studio>.
-2. Open Android Studio, choose **Open**, and pick the `watch-app/wear` folder.
+2. Open Android Studio, choose **Open**, and pick the `wristline/wear` folder.
 3. Wait for **Gradle sync** to finish. **The first sync downloads the Android SDK, build tools and Gradle, and can take 10 to 20 minutes.** Accept any SDK licence prompts it shows.
 4. Choose **Build > Build App Bundle(s) / APK(s) > Build APK(s)**. Studio may label this **Generate APKs** in newer versions.
 5. The APK lands here:
@@ -52,7 +52,7 @@ To build it yourself instead, use option A or B.
 Android Studio must have run once first, so that the SDK exists at `~/Library/Android/sdk`.
 
 ```bash
-cd watch-app/wear
+cd wristline/wear
 chmod +x gradlew   # the shared folder drops the executable bit
 # Use the JDK that ships inside Android Studio:
 export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
@@ -126,7 +126,7 @@ Wear OS 3 and later dropped Bluetooth debugging, and the Watch7 has no USB data 
 These match `bridge/README.md`. `npm install` also builds the CLI and pulls the optional Claude Agent SDK (use `npm install --omit=optional` and `wristline start --no-sdk` to skip it):
 
 ```bash
-cd watch-app/bridge
+cd wristline/bridge
 npm install
 npm link              # puts `wristline` on your PATH
 wristline status   # sanity check
