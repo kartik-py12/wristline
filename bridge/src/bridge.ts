@@ -483,16 +483,16 @@ export class Bridge implements ConnectionHost {
       if (rec.livePid)
         return {
           ok: false,
-          error: "Session is still open in a terminal outside tmux; a headless run would fork the conversation. Close it there, or start sessions with `claude-watch run`.",
+          error: "Session is still open in a terminal outside tmux; a headless run would fork the conversation. Close it there, or start sessions with `wristline run`.",
         };
       this.runSdk(rec, text);
       return { ok: true, via: "sdk" };
     }
-    if (!this.sdk.available) return { ok: false, error: "Session is not in tmux (start it with `claude-watch run`) and SDK delivery is unavailable" };
+    if (!this.sdk.available) return { ok: false, error: "Session is not in tmux (start it with `wristline run`) and SDK delivery is unavailable" };
     if (rec.sdkRunning) return { ok: false, via: "sdk", error: "A headless run is already in progress for this session" };
     if (rec.livePid)
-      return { ok: false, error: "This session is open in a terminal the bridge can't type into (only Terminal.app and tmux are supported). Start it with `claude-watch run`." };
-    return { ok: false, error: "Session is open in a terminal outside tmux; it can't be typed into. Start sessions with `claude-watch run`, or wait until it is idle." };
+      return { ok: false, error: "This session is open in a terminal the bridge can't type into (only Terminal.app and tmux are supported). Start it with `wristline run`." };
+    return { ok: false, error: "Session is open in a terminal outside tmux; it can't be typed into. Start sessions with `wristline run`, or wait until it is idle." };
   }
 
   private runSdk(rec: SessionRecord, text: string): void {
@@ -526,7 +526,7 @@ export class Bridge implements ConnectionHost {
     const o = await outcome;
     signal.removeEventListener?.("abort", onAbort);
     this.markPermissionDone(sessionId, o, describeTool(tool, input));
-    return o.decision === "allow" ? { allow: true } : { allow: false, message: o.message || (o.decision === "timeout" ? "No answer from watch" : "Denied from Claude Watch") };
+    return o.decision === "allow" ? { allow: true } : { allow: false, message: o.message || (o.decision === "timeout" ? "No answer from watch" : "Denied from Wristline") };
   }
 
   private markPermissionPending(sessionId: string, requestId: string, summary: string): void {
@@ -861,7 +861,7 @@ export class Bridge implements ConnectionHost {
     const o = await outcome;
     this.markPermissionDone(sid, o, describeTool(tool, input));
     if (o.decision === "allow") return { decision: "allow" };
-    if (o.decision === "deny") return { decision: "deny", message: o.message || "Denied from Claude Watch" };
+    if (o.decision === "deny") return { decision: "deny", message: o.message || "Denied from Wristline" };
     return {};
   }
 
@@ -947,7 +947,7 @@ export class Bridge implements ConnectionHost {
       }
       if (pid && !rec.tmuxPane) {
         // The pane comes from hook payloads and is lost when the bridge restarts. Find it again:
-        // the pane's own process is claude (`claude-watch run`) or a shell above it.
+        // the pane's own process is claude (`wristline run`) or a shell above it.
         panes ??= await this.tmux.listPanes();
         const chain = await ancestors(pid, 3);
         const hit = panes.find((p) => chain.includes(p.pid));
@@ -1032,10 +1032,10 @@ export class Bridge implements ConnectionHost {
 
   async pairAttempt(code: unknown): Promise<Json> {
     const w = this.pair;
-    if (!w || Date.now() >= w.expiresAt) return { ok: false, reason: "not_pairing", message: "The pairing window is closed. Run `claude-watch pair` again." };
+    if (!w || Date.now() >= w.expiresAt) return { ok: false, reason: "not_pairing", message: "The pairing window is closed. Run `wristline pair` again." };
     const digits = typeof code === "string" ? code.replace(/[\s-]/g, "") : "";
     if (!/^\d{8}$/.test(digits)) return { ok: false, reason: "format", message: "The code is 8 digits." };
-    if (!w.pending) return { ok: false, reason: "no_watch", message: "No watch is waiting yet. Open Claude Watch, pick this Mac, then type the code it shows." };
+    if (!w.pending) return { ok: false, reason: "no_watch", message: "No watch is waiting yet. Open Wristline, pick this Mac, then type the code it shows." };
     const conn = w.pending;
     const r: PairResult = await conn.tryPairingCode(digits);
     if (r === "ok") {
@@ -1051,7 +1051,7 @@ export class Bridge implements ConnectionHost {
     const left = MAX_WRONG_CODES - w.wrong;
     if (left <= 0) {
       this.closePairWindow("too many wrong codes");
-      return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `claude-watch pair` again." };
+      return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `wristline pair` again." };
     }
     return { ok: false, reason: "bad_code", attemptsLeft: left, message: `Wrong code. The watch will show a new code; ${left} attempt${left === 1 ? "" : "s"} left.` };
   }

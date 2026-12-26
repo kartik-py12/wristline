@@ -23,7 +23,7 @@ export interface Advertisement {
 
 export async function advertise(port: number, bridgeId: string, name: string): Promise<Advertisement> {
   const txt = { v: "1", id: bridgeId, name };
-  const instance = `Claude Watch ${name}`.slice(0, 63);
+  const instance = `Wristline ${name}`.slice(0, 63);
   if (process.platform === "darwin") {
     let child: ChildProcess | null = spawn(
       "dns-sd",

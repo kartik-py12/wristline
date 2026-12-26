@@ -53,7 +53,7 @@ class Notifier(private val context: Context) {
     fun connectionNotification(text: String): Notification =
         NotificationCompat.Builder(context, CH_CONNECTION)
             .setSmallIcon(R.drawable.ic_complication)
-            .setContentTitle("Claude Watch")
+            .setContentTitle("Wristline")
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)

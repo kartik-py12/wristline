@@ -1,11 +1,12 @@
 {
-  "name": "claude-watch-bridge",
+  "name": "wristline-bridge",
   "version": "0.1.0",
-  "description": "Mac-side bridge that lets the Claude Watch Wear OS app follow and steer Claude Code sessions.",
+  "description": "Mac-side bridge that lets the Wristline Wear OS app follow and steer Claude Code sessions.",
   "type": "module",
   "license": "MIT",
   "private": true,
   "bin": {
+    "wristline": "dist/src/cli.js",
     "claude-watch": "dist/src/cli.js"
   },
   "files": [

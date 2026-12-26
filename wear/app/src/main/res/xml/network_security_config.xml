@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The only network peer is the Claude Watch bridge on the owner's Mac, reached over plain ws://.
+  The only network peer is the Wristline bridge on the owner's Mac, reached over plain ws://.
   Confidentiality and integrity come from the app-layer encryption in PROTOCOL.md (ECDH + AES-GCM),
   not from TLS.
 

@@ -78,7 +78,7 @@ fun DiscoveryScreen(graph: AppGraph, onPick: (HostPort, String) -> Unit) {
                 Icon(CwIcons.Laptop, contentDescription = null, tint = Cw.ClayLight, modifier = Modifier.size(26.dp))
                 Text("Pick your Mac", color = Cw.Text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "Run claude-watch pair on the Mac first",
+                    "Run wristline pair on the Mac first",
                     color = Cw.TextDim, fontSize = 12.sp, textAlign = TextAlign.Center,
                 )
             }

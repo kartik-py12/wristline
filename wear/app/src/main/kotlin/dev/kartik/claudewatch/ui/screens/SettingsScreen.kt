@@ -99,7 +99,7 @@ fun SettingsScreen(graph: AppGraph, onEditReplies: () -> Unit, onPairNew: () -> 
                 )
             }
         }
-        item { Text("Claude Watch ${BuildConfigInfo.versionName(graph.context)}", color = Cw.TextFaint, fontSize = 10.sp) }
+        item { Text("Wristline ${BuildConfigInfo.versionName(graph.context)}", color = Cw.TextFaint, fontSize = 10.sp) }
     }
 }
 

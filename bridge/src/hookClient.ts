@@ -50,7 +50,7 @@ export async function runHook(event: string): Promise<void> {
     const res = await request("POST", "/hook", payload, { timeoutMs, port: hookPort() });
     if (isPermission && (res?.decision === "allow" || res?.decision === "deny")) {
       const decision: Record<string, unknown> = { behavior: res.decision };
-      if (res.decision === "deny") decision.message = typeof res.message === "string" && res.message ? res.message : "Denied from Claude Watch";
+      if (res.decision === "deny") decision.message = typeof res.message === "string" && res.message ? res.message : "Denied from Wristline";
       process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision } }) + "\n");
     }
   } catch {

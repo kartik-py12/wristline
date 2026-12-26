@@ -1,6 +1,6 @@
 /**
  * Headless prompt delivery through the Claude Agent SDK (`resume: sessionId`).
- * Isolated here so it can be disabled (`claude-watch start --no-sdk`) or be absent
+ * Isolated here so it can be disabled (`wristline start --no-sdk`) or be absent
  * (the package is an optional dependency).
  */
 import { log } from "./log.js";
@@ -59,7 +59,7 @@ export async function loadSdkRunner(enabled: boolean, loader?: SdkLoader): Promi
               const ans = await o.ask(toolName, input, opts?.signal ?? new AbortController().signal);
               return ans.allow
                 ? { behavior: "allow", updatedInput: input }
-                : { behavior: "deny", message: ans.message || "Denied from Claude Watch" };
+                : { behavior: "deny", message: ans.message || "Denied from Wristline" };
             },
           };
           if (process.env.CLAUDE_WATCH_CLAUDE_BIN) options.pathToClaudeCodeExecutable = process.env.CLAUDE_WATCH_CLAUDE_BIN;

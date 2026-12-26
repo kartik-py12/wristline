@@ -1,6 +1,6 @@
 # claude-watch bridge (Mac side)
 
-The bridge runs on your Mac and lets the **Claude Watch** Wear OS app (Galaxy Watch7) follow and steer
+The bridge runs on your Mac and lets the **Wristline** Wear OS app (Galaxy Watch7) follow and steer
 your Claude Code terminal sessions. It implements `../PROTOCOL.md` v1.
 
 What it does:
@@ -27,27 +27,27 @@ What it does:
 ```bash
 cd watch-app/bridge
 npm install        # installs deps and builds (dist/)
-npm link           # puts `claude-watch` on your PATH
+npm link           # puts `wristline` on your PATH
 claude-watch --help
 ```
 
 (`npm install -g .` from this folder also works.) `npm install` also pulls two optional packages:
 `@anthropic-ai/claude-agent-sdk` (headless prompt delivery; it is large because it bundles a Claude Code
 binary) and `bonjour-service` (mDNS on non-macOS systems; macOS uses its built-in `dns-sd`). If you
-don't want the SDK: `npm install --omit=optional` and run `claude-watch start --no-sdk`.
+don't want the SDK: `npm install --omit=optional` and run `wristline start --no-sdk`.
 
 ## First run on the Mac
 
 ```bash
-claude-watch install-hooks     # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
-claude-watch start             # leave this running in its own terminal (or a tmux window)
-claude-watch pair              # in another terminal; type the 8-digit code the watch shows
-claude-watch run               # start Claude Code inside tmux so the watch can type into it
-claude-watch status            # check everything
+wristline install-hooks     # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
+wristline start             # leave this running in its own terminal (or a tmux window)
+wristline pair              # in another terminal; type the 8-digit code the watch shows
+wristline run               # start Claude Code inside tmux so the watch can type into it
+wristline status            # check everything
 ```
 
-On the watch: open Claude Watch, pick your Mac from the list (found via mDNS), read the code
-it shows (`4821 7730`) and type it into the `claude-watch pair` prompt. If the Mac doesn't appear,
+On the watch: open Wristline, pick your Mac from the list (found via mDNS), read the code
+it shows (`4821 7730`) and type it into the `wristline pair` prompt. If the Mac doesn't appear,
 type its address on the watch, e.g. `192.168.1.23:47821`.
 
 macOS will ask once whether `node` may accept incoming network connections — allow it, or the
@@ -57,15 +57,15 @@ watch can't connect.
 
 | Command | What it does |
 |---|---|
-| `claude-watch start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
-| `claude-watch pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
-| `claude-watch devices` | Lists paired watches (works with the bridge stopped too). |
-| `claude-watch unpair <deviceId>` | Forgets a watch and drops its connection. |
-| `claude-watch install-hooks [--yes] [--settings <file>] [--absolute]` | Adds hook entries that run `claude-watch hook <Event>`. Merges with your existing hooks, prints a diff, asks y/N, writes a timestamped backup next to the file. `--absolute` writes the full node + script path instead of relying on `PATH`. |
-| `claude-watch uninstall-hooks [--yes] [--settings <file>]` | Removes only the Claude Watch entries. |
+| `wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
+| `wristline pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
+| `wristline devices` | Lists paired watches (works with the bridge stopped too). |
+| `wristline unpair <deviceId>` | Forgets a watch and drops its connection. |
+| `wristline install-hooks [--yes] [--settings <file>] [--absolute]` | Adds hook entries that run `claude-watch hook <Event>`. Merges with your existing hooks, prints a diff, asks y/N, writes a timestamped backup next to the file. `--absolute` writes the full node + script path instead of relying on `PATH`. |
+| `wristline uninstall-hooks [--yes] [--settings <file>]` | Removes only the Wristline entries. |
 | `claude-watch hook <Event>` | Run by Claude Code. Reads the hook JSON on stdin, adds `$TMUX_PANE`, POSTs it to the bridge, exits 0 at once if the bridge is down. For `PermissionRequest` it waits for the watch's answer. |
-| `claude-watch run [claude args…]` | Starts `claude` in a new tmux session `cw-<project>-<id>` and attaches (inside tmux it switches to it). Detach with `Ctrl-b d`. |
-| `claude-watch status` | Bridge status, connected watches, known sessions and whether each can be steered (`tmux`, `sdk`, or view-only). |
+| `wristline run [claude args…]` | Starts `claude` in a new tmux session `cw-<project>-<id>` and attaches (inside tmux it switches to it). Detach with `Ctrl-b d`. |
+| `wristline status` | Bridge status, connected watches, known sessions and whether each can be steered (`tmux`, `sdk`, or view-only). |
 
 ### Hooks that get installed
 
@@ -76,8 +76,8 @@ The others use `"async": true` so they never slow Claude Code down. Only long-es
 used, so older Claude Code versions don't reject the settings file. Note: `install-hooks` rewrites
 `settings.json` with 2‑space JSON formatting.
 
-Claude Code must find `claude-watch` on its `PATH` when it runs hooks (true for an `npm link` install
-in a normal terminal). If not, use `claude-watch install-hooks --absolute`.
+Claude Code must find `wristline` on its `PATH` when it runs hooks (true for an `npm link` install
+in a normal terminal). If not, use `wristline install-hooks --absolute`.
 
 ## How sessions are tracked
 
@@ -100,17 +100,17 @@ Claude Code keeps each folder's login in its own place (on macOS a Keychain entr
 so the bridge never reads, stores or sends a token.
 
 ```sh
-claude-watch accounts add "Work 2"        # makes ~/.claude-work-2, sharing settings, hooks and session history
-claude-watch accounts login "Work 2"      # runs `claude auth login` in that folder; you pick the account
-claude-watch install-statusline           # usage readings (keeps your own status line, runs it after ours)
-echo 'eval "$(claude-watch shell-init)"' >> ~/.zshrc   # plain `claude` starts on the active account
-claude-watch accounts                     # every account with its 5-hour and weekly use
-claude-watch accounts use "Work 2"        # or switch from the watch
+wristline accounts add "Work 2"        # makes ~/.claude-work-2, sharing settings, hooks and session history
+wristline accounts login "Work 2"      # runs `claude auth login` in that folder; you pick the account
+wristline install-statusline           # usage readings (keeps your own status line, runs it after ours)
+echo 'eval "$(wristline shell-init)"' >> ~/.zshrc   # plain `claude` starts on the active account
+wristline accounts                     # every account with its 5-hour and weekly use
+wristline accounts use "Work 2"        # or switch from the watch
 ```
 
 - **Switching never stops anything.** A running session keeps the account it started on. The active
   account is what new sessions use: the watch's New session, headless runs from the watch,
-  `claude-watch run`, and plain `claude` in a new terminal once `shell-init` is in your shell.
+  `wristline run`, and plain `claude` in a new terminal once `shell-init` is in your shell.
 - **Moving a session.** On the watch's switch screen you can tick sessions to move. Sessions a limit
   stopped are ticked for you. A moved session is resumed (`claude --resume`, same conversation) in a
   new tmux session on the new account; one that a limit stopped is told to carry on. Only sessions that
@@ -131,7 +131,7 @@ claude-watch accounts use "Work 2"        # or switch from the watch
 
 ## Sending prompts from the watch
 
-1. **tmux** (preferred): if the session runs in tmux (`claude-watch run`, or any tmux pane — the hook
+1. **tmux** (preferred): if the session runs in tmux (`wristline run`, or any tmux pane — the hook
    reports `$TMUX_PANE` and the tmux socket), the bridge runs
    `tmux send-keys -t <pane> -l <text>` and then a separate `Enter`. Newlines become spaces. `session.interrupt`
    sends `Escape`. Prompts are refused while a permission dialog is open in that session, because Enter could
@@ -155,7 +155,7 @@ the watch doesn't answer in time (default 120 s) the hook returns no decision �
 shows its normal terminal prompt. If the hook is cancelled because you answered in the terminal, the watch
 gets `permission.resolved` with `by: "terminal"` (allow/deny inferred from what the session does next).
 
-Lower the wait if you often sit at the terminal: `claude-watch start --permission-timeout 30`.
+Lower the wait if you often sit at the terminal: `wristline start --permission-timeout 30`.
 
 ## Security model, in plain words
 
@@ -165,7 +165,7 @@ Lower the wait if you often sit at the terminal: `claude-watch start --permissio
   pairing, the watch gets a random 32‑byte device secret; later connections prove knowledge of it the same way.
 - **Every message** after the handshake is encrypted and authenticated (AES‑256‑GCM, separate keys per
   direction, strict message counters so replayed or reordered frames close the connection). TLS isn't needed.
-- **Only paired watches** can see sessions or send prompts. Remove one with `claude-watch unpair`.
+- **Only paired watches** can see sessions or send prompts. Remove one with `wristline unpair`.
 - **The hook/CLI port** listens on `127.0.0.1` only, and every request must carry a random token the bridge
   writes to `~/.claude-watch/control.token` (mode 0600, new on each start), so other users on the Mac and
   web pages can't use it.
@@ -183,7 +183,7 @@ The key stays on the Mac. Store it in the Keychain:
 security add-generic-password -s claude-watch-deepgram -a "$USER" -w 'YOUR_DEEPGRAM_KEY'
 ```
 
-(or export `DEEPGRAM_API_KEY` before `claude-watch start`). Restart the bridge after adding it. Per
+(or export `DEEPGRAM_API_KEY` before `wristline start`). Restart the bridge after adding it. Per
 `stt.start` the bridge opens `wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true`
 (plus `language` if the watch sends one), forwards the watch's PCM chunks, and on `stt.stop` sends Deepgram's
 `{"type":"CloseStream"}`, then a final `stt.result` and `stt.end`.
@@ -231,7 +231,7 @@ Works unchanged: on the watch, type the Mac's Tailscale IP or MagicDNS name with
   empty and the watch hides the progress ring and the "4/7" count.
 - One watch can be pairing at a time. A pairing connection is held open (no reply to its `confirm`) until you
   type the code, up to the 5‑minute window — the watch must not time out sooner.
-- `claude-watch start` runs in the foreground; to run it at login, wrap it in a launchd agent or a tmux window.
+- `wristline start` runs in the foreground; to run it at login, wrap it in a launchd agent or a tmux window.
 - Tested in a Linux container with the fake watch; not yet tested on a real Mac + Galaxy Watch.
 
 ## Development
@@ -240,7 +240,7 @@ Works unchanged: on the watch, type the Mac's Tailscale IP or MagicDNS name with
 npm install
 npm run build
 npm test                         # unit + integration + CLI end-to-end tests
-node dist/test/fake-watch.js pair 127.0.0.1:47821    # a fake watch: prints a code for `claude-watch pair`
+node dist/test/fake-watch.js pair 127.0.0.1:47821    # a fake watch: prints a code for `wristline pair`
 node dist/test/fake-watch.js watch 127.0.0.1:47821   # then lists sessions and prints live messages
 ```
 

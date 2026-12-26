@@ -1,4 +1,4 @@
-# Claude Watch protocol v1
+# Wristline protocol v1
 
 Shared contract between the Mac bridge (`bridge/`) and the Wear OS app (`wear/`).
 Both sides MUST follow this file exactly. If something is ambiguous, pick the simplest
@@ -45,8 +45,8 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 
 ### Pairing UX (the code is shown on the WATCH and typed on the MAC)
 
-- User runs `claude-watch pair` on the Mac. It opens a pairing window (5 minutes) and prints
-  "Open Claude Watch on your watch, pick this Mac, then type the code it shows:".
+- User runs `wristline pair` on the Mac. It opens a pairing window (5 minutes) and prints
+  "Open Wristline on your watch, pick this Mac, then type the code it shows:".
 - Watch generates the 8-digit code with a CSPRNG, shows it as `4821 7730`, connects in `pair` mode
   and sends `hello` then `confirm` immediately.
 - The bridge holds the pair connection (no reply to confirm yet) until the user types the code in
@@ -152,7 +152,7 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 
 ## 5. Claude Code integration (bridge only)
 
-- Hooks: `claude-watch install-hooks` adds hook entries to `~/.claude/settings.json`
+- Hooks: `wristline install-hooks` adds hook entries to `~/.claude/settings.json`
   (backs up first, prints a diff, asks y/N). Each hook runs `claude-watch hook <Event>` which reads
   the hook JSON on stdin, adds `$TMUX_PANE` if set, POSTs it to `127.0.0.1:47822/hook`, and exits 0
   fast if the bridge is down so Claude Code is never slowed or broken.
@@ -162,7 +162,7 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
   terminal prompt on timeout or when no watch is connected.
 - Sending prompts:
   - `tmux`: if the session runs inside tmux (hook payload has TMUX_PANE), use
-    `tmux send-keys -t <pane> -l <text>` then `Enter`. `claude-watch run [args]` is a wrapper that
+    `tmux send-keys -t <pane> -l <text>` then `Enter`. `wristline run [args]` is a wrapper that
     starts `claude` inside a new tmux session so every session is steerable.
   - `sdk`: otherwise, for an idle or ended session, resume it headless with the Claude Agent SDK
     (`resume: sessionId`), routing `canUseTool` to the watch as `permission.request`.

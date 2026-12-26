@@ -150,7 +150,7 @@ fun AccountsScreen(graph: AppGraph, onPick: (String) -> Unit) {
         if (accounts.isEmpty()) {
             item {
                 BodyText(
-                    if (conn is ConnState.Connected) "Add accounts on your Mac with: claude-watch accounts add <name>"
+                    if (conn is ConnState.Connected) "Add accounts on your Mac with: wristline accounts add <name>"
                     else "Accounts show up here once your Mac is connected.",
                     color = Cw.TextMuted,
                 )
@@ -175,7 +175,7 @@ fun AccountsScreen(graph: AppGraph, onPick: (String) -> Unit) {
             }
         } else if (accounts.isNotEmpty()) {
             item {
-                BodyText("No usage yet. On your Mac run: claude-watch install-statusline", color = Cw.TextFaint, size = 11.sp, lineHeight = 14.sp)
+                BodyText("No usage yet. On your Mac run: wristline install-statusline", color = Cw.TextFaint, size = 11.sp, lineHeight = 14.sp)
             }
         }
     }

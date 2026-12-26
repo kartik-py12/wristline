@@ -1,4 +1,4 @@
-# Claude Watch — Wear OS app
+# Wristline — Wear OS app
 
 Standalone Wear OS app for the Galaxy Watch7 (Wear OS 5, API 34) that follows and steers your
 Claude Code sessions through the Mac bridge (`../bridge/`). It speaks the protocol in
@@ -71,7 +71,7 @@ rotating bezel (`rotaryScrollableBehavior = RotaryScrollableDefaults.behavior(st
    (replace the signing config before distributing it anywhere).
 6. JVM tests (no device, no Android SDK needed for the module itself): `./gradlew :protocol:test`.
 
-First run: start the bridge on the Mac and run `claude-watch pair`, open Claude Watch on the watch,
+First run: start the bridge on the Mac and run `wristline pair`, open Wristline on the watch,
 pick the Mac (or **Type address…** for a Tailscale IP / MagicDNS name), and type the 8-digit code the
 watch shows into the Mac terminal. Add the tile by swiping left from the watch face and long-pressing;
 the complication is under the watch face's edit screen ("Claude needs you").

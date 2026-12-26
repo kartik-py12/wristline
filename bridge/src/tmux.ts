@@ -1,5 +1,5 @@
 /**
- * Prompt delivery into tmux panes, and the `claude-watch run` wrapper.
+ * Prompt delivery into tmux panes, and the `wristline run` wrapper.
  */
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -73,11 +73,11 @@ export function tmuxSessionName(cwd: string): string {
   return `cw-${project}-${crypto.randomBytes(2).toString("hex")}`;
 }
 
-/** `claude-watch run [claude args...]`: start claude in a new tmux session and attach. Returns exit code. */
+/** `wristline run [claude args...]`: start claude in a new tmux session and attach. Returns exit code. */
 export async function runInTmux(claudeArgs: string[]): Promise<number> {
   const tmux = process.env.CLAUDE_WATCH_TMUX || "tmux";
   if ((await run(tmux, ["-V"])).code !== 0) {
-    console.error("tmux is not installed. Install it with Homebrew:\n\n  brew install tmux\n\nthen run `claude-watch run` again.");
+    console.error("tmux is not installed. Install it with Homebrew:\n\n  brew install tmux\n\nthen run `wristline run` again.");
     return 1;
   }
   const cwd = process.cwd();

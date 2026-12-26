@@ -2,7 +2,7 @@
 
 Thanks for wanting to help. This project has two halves that talk over one protocol:
 
-- `bridge/`: the Mac bridge, a TypeScript CLI (`claude-watch`) on Node.js 20+.
+- `bridge/`: the Mac bridge, a TypeScript CLI (`wristline`) on Node.js 20+.
 - `wear/`: the Wear OS app (Kotlin, Compose for Wear OS), with a pure Kotlin/JVM `protocol` module.
 - `PROTOCOL.md`: the contract both sides follow.
 
@@ -22,7 +22,7 @@ The tests use `tmux` for the prompt-delivery path (`brew install tmux` or `apt i
 To poke at a running bridge without a watch, use the fake watch:
 
 ```bash
-node dist/test/fake-watch.js pair 127.0.0.1:47821    # prints a code for `claude-watch pair`
+node dist/test/fake-watch.js pair 127.0.0.1:47821    # prints a code for `wristline pair`
 node dist/test/fake-watch.js watch 127.0.0.1:47821   # lists sessions and prints live messages
 ```
 

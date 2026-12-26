@@ -120,7 +120,7 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
   const permP2 = runCli(["hook", "PermissionRequest"], env, fixture("PermissionRequest"), 40_000);
   const req2 = await watch.next((m) => m.t === "permission.request", 10_000);
   await watch.request({ t: "permission.respond", requestId: req2.requestId, decision: "deny" });
-  assert.deepEqual(JSON.parse((await permP2).stdout).hookSpecificOutput.decision, { behavior: "deny", message: "Denied from Claude Watch" });
+  assert.deepEqual(JSON.parse((await permP2).stdout).hookSpecificOutput.decision, { behavior: "deny", message: "Denied from Wristline" });
 
   // Inside an SDK run the permission hook stays silent.
   const sdkRun = await runCli(["hook", "PermissionRequest"], { ...env, CLAUDE_WATCH_SDK: "1" }, fixture("PermissionRequest"));

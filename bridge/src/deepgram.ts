@@ -28,7 +28,7 @@ export function clearKeyCache(): void {
 }
 
 export const NO_KEY_ERROR =
-  "No Deepgram key on your Mac yet. Run `claude-watch status` there for how to add one.";
+  "No Deepgram key on your Mac yet. Run `wristline status` there for how to add one.";
 
 export interface SttCallbacks {
   result(text: string, isFinal: boolean): void;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * claude-watch: the Mac-side bridge for the Claude Watch Wear OS app.
+ * wristline: the Mac-side bridge for the Wristline Wear OS app.
  */
 import fs from "node:fs";
 import readline from "node:readline/promises";
@@ -16,33 +16,33 @@ import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
 import { editStatusline, runStatusline } from "./statusline.js";
 
-const HELP = `claude-watch — follow and steer Claude Code sessions from your watch
+const HELP = `wristline — follow and steer Claude Code sessions from your watch
 
 Usage:
-  claude-watch start [--no-mdns] [--no-sdk] [--permission-timeout <s>]
+  wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]
                                   Run the bridge (watches: 0.0.0.0:47821/v1, hooks: 127.0.0.1:47822)
-  claude-watch pair               Open a 5-minute pairing window and type the code shown on the watch
-  claude-watch devices            List paired watches
-  claude-watch unpair <deviceId>  Forget a watch
-  claude-watch install-hooks [--yes] [--settings <file>] [--absolute]
-  claude-watch uninstall-hooks [--yes] [--settings <file>]
+  wristline pair               Open a 5-minute pairing window and type the code shown on the watch
+  wristline devices            List paired watches
+  wristline unpair <deviceId>  Forget a watch
+  wristline install-hooks [--yes] [--settings <file>] [--absolute]
+  wristline uninstall-hooks [--yes] [--settings <file>]
   claude-watch hook <Event>       (run by Claude Code) forward a hook event to the bridge
-  claude-watch run [claude args]  Start claude in a new tmux session so the watch can type into it
-  claude-watch status             Bridge status, connected watches, known sessions
+  wristline run [claude args]  Start claude in a new tmux session so the watch can type into it
+  wristline status             Bridge status, connected watches, known sessions
 
 Accounts (each Claude account lives in its own Claude Code config folder):
-  claude-watch accounts                     List accounts with their 5-hour and weekly use
-  claude-watch accounts add <name> [--dir <folder>]
+  wristline accounts                     List accounts with their 5-hour and weekly use
+  wristline accounts add <name> [--dir <folder>]
                                             Add an account folder (shares settings and session history)
-  claude-watch accounts login <name>        Log in to Claude in that account's folder
-  claude-watch accounts use <name>          New sessions start on this account (running ones keep going)
-  claude-watch accounts rename <name> <new name>
-  claude-watch accounts remove <name>       Forget an account (its folder and login stay)
-  claude-watch accounts dir                 Print the active account's folder (empty for the main one)
-  claude-watch shell-init                   Shell function so plain \`claude\` uses the active account:
-                                              echo 'eval "$(claude-watch shell-init)"' >> ~/.zshrc
-  claude-watch install-statusline [--yes]   Report usage from every session (keeps your own status line)
-  claude-watch uninstall-statusline [--yes]
+  wristline accounts login <name>        Log in to Claude in that account's folder
+  wristline accounts use <name>          New sessions start on this account (running ones keep going)
+  wristline accounts rename <name> <new name>
+  wristline accounts remove <name>       Forget an account (its folder and login stay)
+  wristline accounts dir                 Print the active account's folder (empty for the main one)
+  wristline shell-init                   Shell function so plain \`claude\` uses the active account:
+                                              echo 'eval "$(wristline shell-init)"' >> ~/.zshrc
+  wristline install-statusline [--yes]   Report usage from every session (keeps your own status line)
+  wristline uninstall-statusline [--yes]
 `;
 
 function flag(args: string[], name: string): boolean {
@@ -77,11 +77,11 @@ async function cmdStart(args: string[]): Promise<number> {
     await bridge.start();
   } catch (e) {
     const err = e as NodeJS.ErrnoException;
-    if (err.code === "EADDRINUSE") log.error("A port is already in use. Is another `claude-watch start` running? (`claude-watch status`)");
+    if (err.code === "EADDRINUSE") log.error("A port is already in use. Is another `wristline start` running? (`wristline status`)");
     else log.error(err.message);
     return 1;
   }
-  console.error(`\nReady. Pair a watch with:  claude-watch pair\nStop with Ctrl-C.\n`);
+  console.error(`\nReady. Pair a watch with:  wristline pair\nStop with Ctrl-C.\n`);
   await new Promise<void>((resolve) => {
     const stop = () => resolve();
     process.once("SIGINT", stop);
@@ -98,13 +98,13 @@ async function cmdPair(): Promise<number> {
     opened = await request("POST", "/control/pair/open");
   } catch (e) {
     if (e instanceof BridgeDown) {
-      console.error("The bridge is not running. Start it first in another terminal:  claude-watch start");
+      console.error("The bridge is not running. Start it first in another terminal:  wristline start");
       return 1;
     }
     throw e;
   }
   console.log("Pairing window open for 5 minutes.");
-  console.log("Open Claude Watch on your watch, pick this Mac, then type the code it shows:");
+  console.log("Open Wristline on your watch, pick this Mac, then type the code it shows:");
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
   let lines: AsyncIterableIterator<string> | null = null;
   if (!process.stdin.isTTY) lines = rl[Symbol.asyncIterator]();
@@ -166,7 +166,7 @@ async function cmdDevices(): Promise<number> {
     devices = loadState().devices.map((d) => ({ ...d, connected: false, deviceSecret: undefined }));
   }
   if (!devices.length) {
-    console.log("No paired watches. Pair one with: claude-watch pair");
+    console.log("No paired watches. Pair one with: wristline pair");
     return 0;
   }
   for (const d of devices) {
@@ -178,7 +178,7 @@ async function cmdDevices(): Promise<number> {
 async function cmdUnpair(args: string[]): Promise<number> {
   const id = args[0];
   if (!id) {
-    console.error("Usage: claude-watch unpair <deviceId>   (see: claude-watch devices)");
+    console.error("Usage: wristline unpair <deviceId>   (see: wristline devices)");
     return 1;
   }
   let ok: boolean;
@@ -202,7 +202,7 @@ async function cmdStatus(): Promise<number> {
     s = await request("GET", "/control/status");
   } catch (e) {
     if (e instanceof BridgeDown) {
-      console.log(`Bridge: not running (${e.message}). Start it with: claude-watch start`);
+      console.log(`Bridge: not running (${e.message}). Start it with: wristline start`);
       console.log(`State dir: ${stateDir()}  paired watches: ${fs.existsSync(stateDir()) ? loadState().devices.length : 0}`);
       return 1;
     }
@@ -212,7 +212,7 @@ async function cmdStatus(): Promise<number> {
   console.log(`SDK delivery: ${s.sdk ? "available" : "off"}   Deepgram key: ${s.deepgramKey ? "found" : "missing"}   pairing: ${s.pairing.open ? "OPEN" : "closed"}`);
   if (!s.deepgramKey) console.log(`  Add a Deepgram key for voice prompts:  security add-generic-password -s claude-watch-deepgram -a "$USER" -w <key>`);
   const active = (s.accounts?.accounts ?? []).find((a: any) => a.active);
-  if (active) console.log(`Active account: ${active.label}   (claude-watch accounts)`);
+  if (active) console.log(`Active account: ${active.label}   (wristline accounts)`);
   console.log(`\nConnected watches (${s.watches.length}):`);
   for (const w of s.watches) console.log(`  ${w.deviceName}  ${w.ip}  since ${ago(w.connectedAt)}`);
   console.log(`\nSessions (${s.sessions.length}):`);
@@ -247,7 +247,7 @@ async function cmdAccounts(args: string[]): Promise<number> {
   const need = (key: string | undefined) => {
     const a = key ? store.find(key) : undefined;
     if (!a) {
-      console.error(key ? `No account called "${key}". See: claude-watch accounts` : "Name the account. See: claude-watch accounts");
+      console.error(key ? `No account called "${key}". See: wristline accounts` : "Name the account. See: wristline accounts");
       return null;
     }
     return a;
@@ -268,14 +268,14 @@ async function cmdAccounts(args: string[]): Promise<number> {
           `${v.active ? "*" : " "}  ${v.label.padEnd(15).slice(0, 15)} ${pct(v.fiveHour)}  ${pct(v.sevenDay)}  ${resets.padEnd(20).slice(0, 20)} ${String(v.sessions).padStart(5)}     ${v.loggedIn ? v.email ?? "yes" : "not logged in"}`,
         );
       }
-      if (!view.some((v) => v.updatedAt)) console.log("\nNo usage yet: run `claude-watch install-statusline`, then use Claude Code on each account.");
+      if (!view.some((v) => v.updatedAt)) console.log("\nNo usage yet: run `wristline install-statusline`, then use Claude Code on each account.");
       return 0;
     }
     case "add": {
       const dir = option(rest, "--dir");
       const label = rest.join(" ").trim();
       if (!label) {
-        console.error("Usage: claude-watch accounts add <name> [--dir <folder>]");
+        console.error("Usage: wristline accounts add <name> [--dir <folder>]");
         return 1;
       }
       try {
@@ -284,7 +284,7 @@ async function cmdAccounts(args: string[]): Promise<number> {
         if (r.linked.length) console.log(`Shared with your main account: ${r.linked.join(", ")}`);
         if (r.skipped.length)
           console.log(`Already in that folder, left as is: ${r.skipped.join(", ")}${r.skipped.includes("projects") ? "\n  (sessions in it can't move to other accounts until its projects folder is shared)" : ""}`);
-        console.log(`\nNext, log in to Claude there:  claude-watch accounts login "${r.account.label}"`);
+        console.log(`\nNext, log in to Claude there:  wristline accounts login "${r.account.label}"`);
         await pokeBridge();
         return 0;
       } catch (e) {
