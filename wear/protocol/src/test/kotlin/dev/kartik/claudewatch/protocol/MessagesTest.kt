@@ -8,7 +8,7 @@ import org.junit.Test
 
 class MessagesTest {
     private val sessionJson = """
-        {"id":"abc","name":"pulse-api","cwd":"/Users/k/code/pulse-api","branch":"feat/auth","status":"working",
+        {"id":"abc","name":"demo-api","cwd":"/Users/k/code/demo-api","branch":"feat/auth","status":"working",
          "startedAt":1766216400000,"lastActivityAt":1766217000000,"activity":"Running npm test",
          "lastMessage":"Tests pass. I'll commit next.",
          "todos":[{"content":"Add login route","status":"completed"},{"content":"Wire it","status":"in_progress"}],
@@ -18,7 +18,7 @@ class MessagesTest {
     @Test fun parsesSessionUpdatedFromSpec() {
         val m = Wire.parse("""{"t":"session.updated","session":$sessionJson}""") as Inbound.SessionUpdated
         with(m.session) {
-            assertEquals("pulse-api", name)
+            assertEquals("demo-api", name)
             assertEquals(SessionStatus.WORKING, state)
             assertEquals(2, todos.size)
             assertEquals(1, todosDone)
@@ -43,7 +43,7 @@ class MessagesTest {
     }
 
     @Test fun parsesPermissionWithVariousExpiry() {
-        fun exp(v: String) = (Wire.parse("""{"t":"permission.request","requestId":"r1","sessionId":"abc","sessionName":"pulse-api",
+        fun exp(v: String) = (Wire.parse("""{"t":"permission.request","requestId":"r1","sessionId":"abc","sessionName":"demo-api",
             "tool":"Bash","summary":"npm install ws@8","detail":"npm install ws@8","expiresAt":$v}""") as Inbound.Permission).request.expiresAt
         assertEquals(1766217120000L, exp("1766217120000"))
         assertEquals(1766217120000L, exp("1766217120"))

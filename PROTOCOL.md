@@ -107,8 +107,8 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 ```json
 {
   "id": "claude session_id",
-  "name": "pulse-api",            // basename of cwd unless the user renamed it
-  "cwd": "/Users/k/code/pulse-api",
+  "name": "demo-api",            // basename of cwd unless the user renamed it
+  "cwd": "/Users/k/code/demo-api",
   "branch": "feat/auth",           // git branch if known, else null
   "status": "working" | "needs_permission" | "waiting_input" | "idle" | "ended",
   "startedAt": 1766216400000,       // epoch ms
