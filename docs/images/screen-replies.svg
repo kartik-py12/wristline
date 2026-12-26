@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="450" height="450" viewBox="0 0 450 450" role="img" aria-labelledby="t">
+  <title id="t">Quick replies: suggested next prompts plus your saved ones (design render)</title>
+  <defs>
+    <clipPath id="screen"><circle cx="150" cy="150" r="150"/></clipPath>
+  </defs>
+  <circle cx="225" cy="225" r="220" fill="#3A3735"/>
+  <circle cx="225" cy="225" r="217" fill="#2A2826"/>
+  <circle cx="225" cy="225" r="204" fill="#000"/>
+  <g transform="translate(225 225) scale(1.36) translate(-150 -150)" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+    <g clip-path="url(#screen)">
+      <text x="150" y="56" font-size="12" fill="#B8B0A8" text-anchor="middle">Reply to web-app</text>
+      <text x="150" y="70" font-size="9" fill="#8F8780" text-anchor="middle">via tmux</text>
+      <rect x="45" y="80" width="210" height="32" rx="16" fill="#1C1A19"/><text x="150" y="100.68" font-size="13" fill="#F2EDE8" font-weight="500" text-anchor="middle">Yes, wire up the button</text>
+      <rect x="45" y="118" width="210" height="32" rx="16" fill="#1C1A19"/><text x="150" y="138.68" font-size="13" fill="#F2EDE8" font-weight="500" text-anchor="middle">Add a loading spinner</text>
+      <rect x="45" y="156" width="210" height="32" rx="16" fill="#1C1A19"/><text x="150" y="176.68" font-size="13" fill="#F2EDE8" font-weight="500" text-anchor="middle">Run the tests first</text>
+      <text x="150" y="204" font-size="10" fill="#8F8780" text-anchor="middle">Saved</text>
+      <rect x="60" y="212" width="180" height="32" rx="16" fill="#2A2826"/><text x="150" y="232.68" font-size="13" fill="#F2EDE8" font-weight="500" text-anchor="middle">Commit it</text>
+      <rect x="92" y="251" width="116" height="28" rx="14" fill="#000" stroke="#3A3735" stroke-width="1"/><text x="150" y="269.32" font-size="12" fill="#E89A7E" font-weight="600" text-anchor="middle">Type…</text>
+    </g>
+  </g>
+</svg>

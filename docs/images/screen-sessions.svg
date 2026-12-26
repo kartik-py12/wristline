@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="450" height="450" viewBox="0 0 450 450" role="img" aria-labelledby="t">
+  <title id="t">Session list: every Claude Code session, the ones that need you first (design render)</title>
+  <defs>
+    <clipPath id="screen"><circle cx="150" cy="150" r="150"/></clipPath>
+  </defs>
+  <circle cx="225" cy="225" r="220" fill="#3A3735"/>
+  <circle cx="225" cy="225" r="217" fill="#2A2826"/>
+  <circle cx="225" cy="225" r="204" fill="#000"/>
+  <g transform="translate(225 225) scale(1.36) translate(-150 -150)" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+    <g clip-path="url(#screen)">
+      <text x="150" y="34" font-size="12" fill="#B8B0A8" text-anchor="middle">10:42</text>
+      <text x="64" y="61" font-size="17" fill="#F2EDE8" font-weight="600">Sessions</text>
+      <rect x="151" y="48" width="86" height="18" rx="9" fill="#FFD166"/>
+      <text x="194" y="61" font-size="11" fill="#1A1400" font-weight="600" text-anchor="middle">1 needs you</text>
+      <g><rect x="35" y="72" width="230" height="38" rx="19" fill="#1C1A19" stroke="#FFD166" stroke-width="1"/><circle cx="51" cy="91" r="4" fill="#FFD166"/><text x="63" y="88" font-size="13" fill="#F2EDE8" font-weight="600">payments-api</text><text x="63" y="102" font-size="11" fill="#FFD166">Needs OK: npm install ws@8</text></g>
+      <g><rect x="25" y="115" width="250" height="38" rx="19" fill="#1C1A19"/><circle cx="41" cy="134" r="4" fill="#D97757"/><text x="53" y="131" font-size="13" fill="#F2EDE8" font-weight="600">web-app</text><text x="53" y="145" font-size="11" fill="#B8B0A8">4/7 · Editing LoginScreen.kt</text></g>
+      <g><rect x="30" y="158" width="240" height="38" rx="19" fill="#1C1A19"/><circle cx="46" cy="177" r="4" fill="#D97757"/><text x="58" y="174" font-size="13" fill="#F2EDE8" font-weight="600">docs-site</text><text x="58" y="188" font-size="11" fill="#B8B0A8">Running npm run build</text></g>
+      <g opacity="0.7"><rect x="58" y="201" width="184" height="38" rx="19" fill="#1C1A19"/><circle cx="74" cy="220" r="4" fill="#7AB8FF"/><text x="86" y="217" font-size="13" fill="#F2EDE8" font-weight="600">voice-agent</text><text x="86" y="231" font-size="11" fill="#B8B0A8">Idle · 12 min ago</text></g>
+      <rect x="88" y="246" width="124" height="28" rx="14" fill="#2A2826"/><text x="150" y="264.32" font-size="12" fill="#E89A7E" font-weight="600" text-anchor="middle">+ New session</text>
+    </g>
+  </g>
+</svg>

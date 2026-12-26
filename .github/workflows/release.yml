@@ -1,0 +1,106 @@
+name: release
+
+# Push a tag like v0.1.0 to build the watch APK, run the bridge tests and publish a GitHub
+# Release with the APK attached. Or run it by hand for an existing tag.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to release, e.g. v0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Protocol tests
+        working-directory: wear
+        run: chmod +x gradlew && ./gradlew :protocol:test --stacktrace
+      - name: Build APK
+        working-directory: wear
+        run: ./gradlew :app:assembleDebug --stacktrace
+      - name: Rename APK
+        run: |
+          mkdir -p dist
+          cp wear/app/build/outputs/apk/debug/app-debug.apk "dist/claude-watch-${TAG}.apk"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apk
+          path: dist/*.apk
+          if-no-files-found: error
+
+  bridge-tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: sudo apt-get install -y tmux
+      - run: npm ci
+      - run: npm test
+
+  release:
+    needs: [apk, bridge-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-apk
+          path: dist
+      - name: Release notes from CHANGELOG.md
+        run: |
+          version="${TAG#v}"
+          # Lines under "## [<version>]" up to the next "## [" heading or the link references.
+          awk -v head="## [${version}]" '
+            index($0, "## [") == 1 { if (found) exit; if (index($0, head) == 1) { found = 1; next } }
+            /^\[[^]]+\]: / { if (found) exit }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if grep -q '[^[:space:]]' notes.md; then
+            echo "Using the CHANGELOG.md section for ${version}."
+          else
+            echo "No CHANGELOG.md section for ${version}; GitHub will generate notes."
+            rm notes.md
+          fi
+      - name: Create or update the release
+        run: |
+          apk="dist/claude-watch-${TAG}.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$apk" --clobber
+            exit 0
+          fi
+          args=(--title "$TAG" --verify-tag)
+          if [ -f notes.md ]; then args+=(--notes-file notes.md); else args+=(--generate-notes); fi
+          case "$TAG" in *-*) args+=(--prerelease) ;; esac
+          gh release create "$TAG" "$apk" "${args[@]}"

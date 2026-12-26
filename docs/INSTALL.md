@@ -28,7 +28,13 @@ Get **Claude Watch** running: the Wear OS app on a Samsung Galaxy Watch7 LTE, pl
 
 ---
 
-## 1. Build the watch app (APK) on the Mac
+## 1. Get the watch app (APK)
+
+### Easiest: download a prebuilt APK
+
+Download `claude-watch-<version>.apk` from the [GitHub Releases page](https://github.com/kartik-py12/claude-watch/releases/latest). For a build of the latest `main` that isn't released yet, open the newest successful [build workflow run](https://github.com/kartik-py12/claude-watch/actions/workflows/build.yml) and download its `claude-watch-debug-apk` artifact (a zip with the APK inside; you need to be signed in to GitHub). With a prebuilt APK you only need adb (`brew install --cask android-platform-tools`); skip to section 2 and use the downloaded file's path in the `adb install` command.
+
+To build it yourself instead, use option A or B.
 
 ### Option A: Android Studio (easiest the first time)
 
