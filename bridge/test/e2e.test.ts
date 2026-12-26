@@ -55,6 +55,10 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
     CLAUDE_WATCH_HOOK_PORT: String(hookPort),
     CLAUDE_WATCH_NAME: "E2E Mac",
     CLAUDE_WATCH_PERMISSION_TIMEOUT: "30",
+    CLAUDE_WATCH_INSIGHTS: "0",
+    CLAUDE_WATCH_TERMINAL: "0",
+    CLAUDE_WATCH_AGENTS: "0",
+    CLAUDE_WATCH_KEYCHAIN_ITEM: "claude-watch-deepgram-test-none",
   };
   delete env.TMUX_PANE;
   delete env.TMUX;
@@ -73,7 +77,10 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
     bridge.kill("SIGTERM");
   });
   await waitFor(() => bridgeLog.includes("listening"), 10_000, "bridge start");
-  assert.ok(!bridgeLog.match(/\b\d{8}\b/), "no code-like secrets in the log");
+  // The bridge id is 8 random hex chars and is logged on purpose; about 1 run in 40 it is all digits
+  // and looked like a pairing code. Mask it before looking for code-like numbers.
+  const logWithoutBridgeId = bridgeLog.replace(/\bBridge [0-9a-f]{8}\b/g, "Bridge <id>");
+  assert.ok(!logWithoutBridgeId.match(/\b\d{8}\b/), "no code-like secrets in the log");
 
   // Pair through the real `claude-watch pair` command, typing the code on its stdin.
   const code = generateCode();
@@ -96,7 +103,9 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
   const r1 = await runCli(["hook", "SessionStart"], { ...env, TMUX_PANE: "%42" }, fixture("SessionStart"));
   assert.equal(r1.code, 0);
   assert.equal(r1.stdout, "");
-  const upd = await watch.next((m) => m.t === "session.updated" && m.session.id === SESSION_ID);
+  // Startup discovery of the (empty) transcript can broadcast first, before the hook gives the cwd;
+  // on a fast machine the watch is already connected by then. Wait for the hook's update.
+  const upd = await watch.next((m) => m.t === "session.updated" && m.session.id === SESSION_ID && m.session.cwd !== "");
   assert.equal(upd.session.name, "pulse-api");
 
   // Permission: hook blocks until the watch answers, then prints the documented decision JSON.

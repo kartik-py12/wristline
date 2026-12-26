@@ -11,14 +11,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { log } from "./log.js";
 import {
+  SessionStore,
   normTodoStatus,
   todoSummary,
   todosFromTasks,
   type SessionRecord,
-  type SessionStore,
   type WatchEvent,
 } from "./sessions.js";
-import { clip, describeTool, shortModel } from "./text.js";
+import { clip, describeTool, plainText, shortModel } from "./text.js";
 
 const TODO_TOOLS = new Set(["TodoWrite", "TaskCreate", "TaskUpdate", "TaskGet", "TaskList"]);
 
@@ -36,16 +36,42 @@ function flattenContent(c: unknown): string {
   return "";
 }
 
-function resultText(tool: string | undefined, content: unknown, input: Record<string, unknown> | undefined, ok: boolean): string {
+/** "+12 −3" from a Write/Edit toolUseResult (structuredPatch hunks, or the content of a new file). */
+export function diffCounts(r: unknown): string {
+  if (!r || typeof r !== "object") return "";
+  const o = r as J;
+  let add = 0;
+  let del = 0;
+  if (Array.isArray(o.structuredPatch) && o.structuredPatch.length) {
+    for (const h of o.structuredPatch) {
+      for (const l of Array.isArray(h?.lines) ? h.lines : []) {
+        if (typeof l !== "string") continue;
+        if (l.startsWith("+")) add++;
+        else if (l.startsWith("-")) del++;
+      }
+    }
+  } else if (o.type === "create" && typeof o.content === "string") {
+    add = o.content ? o.content.replace(/\n$/, "").split("\n").length : 0;
+  } else return "";
+  return `+${add} \u2212${del}`;
+}
+
+function resultText(tool: string | undefined, content: unknown, input: Record<string, unknown> | undefined, ok: boolean, toolUseResult?: unknown): string {
   const text = flattenContent(content);
   if (ok && tool === "Read") {
     const n = text ? text.split("\n").length : 0;
     return `Read ${n} line${n === 1 ? "" : "s"}${input?.file_path ? ` of ${path.basename(String(input.file_path))}` : ""}`;
   }
   if (ok && (tool === "Edit" || tool === "MultiEdit" || tool === "Write") && input?.file_path) {
-    return `Updated ${path.basename(String(input.file_path))}`;
+    const counts = diffCounts(toolUseResult);
+    return `Updated ${path.basename(String(input.file_path))}${counts ? ` ${counts}` : ""}`;
   }
   return clip(text, 300) || (ok ? "Done" : "Failed");
+}
+
+function taskNotificationText(c: unknown): string | null {
+  const t = typeof c === "string" ? c : Array.isArray(c) ? c.map((x) => (x && typeof x === "object" && x.type === "text" ? String(x.text ?? "") : "")).join("") : "";
+  return t.trimStart().startsWith("<task-notification>") ? t : null;
 }
 
 /** Turn a slash-command transcript wrapper into "/cmd args"; null if it is not one. */
@@ -85,7 +111,17 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
   if (typeof obj.gitBranch === "string" && obj.gitBranch && obj.gitBranch !== "HEAD") patch.branch = obj.gitBranch;
   if (obj.type === "custom-title" && typeof obj.customTitle === "string") store.setName(rec, obj.customTitle);
 
-  if (obj.type === "user" && obj.message && !obj.isMeta) {
+  if (obj.type === "user" && obj.message && !obj.isMeta && (obj.origin?.kind === "task-notification" || taskNotificationText(obj.message.content))) {
+    // A background task finished; Claude Code injects this as a user line. Not something the user typed.
+    const raw = taskNotificationText(obj.message.content) ?? "";
+    const summary = /<summary>([\s\S]*?)<\/summary>/.exec(raw)?.[1]?.trim();
+    const status = /<status>([\s\S]*?)<\/status>/.exec(raw)?.[1]?.trim();
+    emit({ ts, kind: "notification", text: clip(summary || `Background task ${status || "finished"}`, 500) });
+  } else if (obj.type === "attachment" && obj.attachment?.type === "queued_command" && (obj.attachment.commandMode ?? "prompt") === "prompt" && typeof obj.attachment.prompt === "string") {
+    // A prompt typed (or sent from the watch) while Claude was mid-turn: recorded only as an attachment.
+    const raw = obj.attachment.prompt;
+    if (!isNoiseUserText(raw) && !raw.startsWith("<task-notification>")) emit({ ts, kind: "user_prompt", text: clip(raw, 500) });
+  } else if (obj.type === "user" && obj.message && !obj.isMeta) {
     const content = obj.message.content;
     const items: J[] = typeof content === "string" ? [{ type: "text", text: content }] : Array.isArray(content) ? content : [];
     for (const it of items) {
@@ -96,7 +132,12 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
         if (!cmd && isNoiseUserText(raw)) continue;
         if (raw.startsWith("[Request interrupted")) {
           emit({ ts, kind: "status", text: "Interrupted" });
-          if (drive) Object.assign(patch, { status: "waiting_input", activity: "Interrupted" });
+          // No hook fires when the user presses Esc or answers "No" in the terminal, so the transcript
+          // has to end the turn even when hooks are installed.
+          if (live) {
+            Object.assign(patch, { status: "waiting_input", activity: "Interrupted" });
+            store.emit("interrupted", id, ts);
+          }
           continue;
         }
         emit({ ts, kind: "user_prompt", text: clip(cmd ?? raw, 500) });
@@ -116,7 +157,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
         } else if (tool && TODO_TOOLS.has(tool)) {
           // no event for todo bookkeeping results
         } else {
-          emit({ ts, kind: "tool_result", tool: tool ?? "tool", ok, text: resultText(tool, it.content, input, ok) });
+          emit({ ts, kind: "tool_result", tool: tool ?? "tool", ok, text: resultText(tool, it.content, input, ok, obj.toolUseResult ?? obj.tool_use_result) });
         }
         rec.toolInputs.delete(tid);
       }
@@ -130,7 +171,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
     for (const it of content) {
       if (!it || typeof it !== "object") continue;
       if (it.type === "text" && String(it.text ?? "").trim()) {
-        const text = String(it.text);
+        const text = plainText(String(it.text));
         emit({ ts, kind: "assistant_text", text: clip(text, 500) });
         patch.lastMessage = clip(text, 280);
       } else if (it.type === "tool_use") {
@@ -150,7 +191,7 @@ export function applyTranscriptLine(store: SessionStore, rec: SessionRecord, obj
           emit({ ts, kind: "todos", text: todoSummary(todos) });
         } else if (!TODO_TOOLS.has(name)) {
           emit({ ts, kind: "tool_use", tool: name, text: describeTool(name, input, 300) });
-          if (live) patch.activity = describeTool(name, input, 60);
+          if (live && !s.pendingPermissionId) patch.activity = describeTool(name, input, 60);
         }
       }
     }
@@ -218,7 +259,7 @@ interface TailState {
   busy: boolean;
 }
 
-const INITIAL_TAIL_BYTES = 512 * 1024;
+const INITIAL_TAIL_BYTES = 3 * 1024 * 1024; // request blobs are large; 512 KB held only ~30 events
 
 /**
  * Polls transcript files of tracked sessions and feeds new lines to applyTranscriptLine.
@@ -256,6 +297,9 @@ export class TranscriptTailer {
     try {
       const size = (await fs.promises.stat(file)).size;
       if (size > INITIAL_TAIL_BYTES) {
+        // To-do lists are built from TaskCreate/TaskUpdate/TodoWrite calls that may sit before the
+        // tail; replay just those lines first so task names survive (events from them are dropped).
+        await this.replayTodoLines(sessionId, file, size - INITIAL_TAIL_BYTES);
         st.offset = size - INITIAL_TAIL_BYTES;
         st.partial = "";
         await this.read(sessionId, st, false, true);
@@ -265,6 +309,21 @@ export class TranscriptTailer {
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "ENOENT") log.debug("transcript read failed", (e as Error).message);
     }
+  }
+
+  private async replayTodoLines(sessionId: string, file: string, end: number): Promise<void> {
+    const rec = this.store.get(sessionId);
+    if (!rec || end <= 0) return;
+    const keep = rec.events.length;
+    await forEachLine(file, end, (line) => {
+      if (!TODO_LINE.test(line)) return;
+      try {
+        applyTranscriptLine(this.store, rec, JSON.parse(line), false);
+      } catch {
+        /* partial or odd line */
+      }
+    });
+    rec.events.splice(keep);
   }
 
   untrack(sessionId: string): void {
@@ -292,7 +351,10 @@ export class TranscriptTailer {
   /** Force an immediate read (used after hook events so the watch sees text promptly). */
   async poke(sessionId: string): Promise<void> {
     const st = this.tails.get(sessionId);
-    if (st) await this.read(sessionId, st, true, false).catch(() => undefined);
+    if (!st) return;
+    // A poll may be mid-read; wait for it so the caller really sees everything written so far.
+    for (let i = 0; st.busy && i < 50; i++) await new Promise((r) => setTimeout(r, 20));
+    await this.read(sessionId, st, true, false).catch(() => undefined);
   }
 
   private async read(sessionId: string, st: TailState, live: boolean, dropFirstLine: boolean): Promise<void> {
@@ -338,4 +400,49 @@ export class TranscriptTailer {
       st.busy = false;
     }
   }
+}
+
+const TODO_LINE = /"(?:TaskCreate|TaskUpdate|TodoWrite)"|"task":\{"id"/;
+
+/** Calls fn for each complete line in the first `end` bytes of a file, streaming. */
+async function forEachLine(file: string, end: number, fn: (line: string) => void): Promise<void> {
+  const fh = await fs.promises.open(file, "r");
+  try {
+    const chunk = Buffer.alloc(1024 * 1024);
+    let pos = 0;
+    let carry = "";
+    while (pos < end) {
+      const { bytesRead } = await fh.read(chunk, 0, Math.min(chunk.length, end - pos), pos);
+      if (!bytesRead) break;
+      pos += bytesRead;
+      const parts = (carry + chunk.subarray(0, bytesRead).toString("utf8")).split("\n");
+      carry = parts.pop() ?? "";
+      for (const l of parts) if (l) fn(l);
+    }
+  } finally {
+    await fh.close();
+  }
+}
+
+export const HISTORY_MAX_EVENTS = 3000;
+const SKIP_LINE = /^\{"type":"(?:api-request|file-history|mode|permission-mode|session-owner|atis-latch|tools-used|last-prompt|call-started|queue-operation)/;
+
+/**
+ * Every watch event in a whole transcript, oldest first (capped to the newest HISTORY_MAX_EVENTS).
+ * Used for scroll-back: the live record only keeps the newest 200.
+ */
+export async function loadHistory(file: string, sessionId: string): Promise<WatchEvent[]> {
+  const store = new SessionStore(0, HISTORY_MAX_EVENTS);
+  const rec = store.ensure(sessionId);
+  const { size } = await fs.promises.stat(file);
+  await forEachLine(file, size, (line) => {
+    if (SKIP_LINE.test(line)) return; // big bookkeeping records with nothing for the watch
+    try {
+      applyTranscriptLine(store, rec, JSON.parse(line), false);
+    } catch {
+      /* skip */
+    }
+  });
+  store.close();
+  return rec.events;
 }

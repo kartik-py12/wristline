@@ -39,11 +39,9 @@ export function describeTool(tool: string, input: Input | undefined, max = 60): 
   let s: string;
   switch (tool) {
     case "Bash":
-    case "PowerShell": {
-      const cmd = String(i.command ?? "");
-      s = `Running ${cmd || String(i.description ?? "a command")}`;
+    case "PowerShell":
+      s = describeCommand(String(i.command ?? ""), typeof i.description === "string" ? i.description : "", max);
       break;
-    }
     case "BashOutput":
       s = "Checking command output";
       break;
@@ -100,6 +98,48 @@ export function describeTool(tool: string, input: Input | undefined, max = 60): 
     }
   }
   return clip(s, max);
+}
+
+/**
+ * Drop the parts of a shell command that say nothing on a watch: `cd /long/path &&`, `source x;`,
+ * leading VAR=value assignments, `timeout N`, `time`. Keeps the first line only.
+ */
+export function coreCommand(cmd: string): string {
+  let c = cmd.split("\n")[0].trim();
+  for (let k = 0; k < 6; k++) {
+    const before = c;
+    c = c
+      .replace(/^(?:cd|pushd)\s+(?:"[^"]*"|'[^']*'|\S+)\s*(?:&&|;)\s*/, "")
+      .replace(/^(?:source|\.)\s+\S+\s*(?:&&|;)\s*/, "")
+      .replace(/^(?:[A-Z_][A-Z0-9_]*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, "")
+      .replace(/^(?:timeout|gtimeout)\s+\S+\s+/, "")
+      .replace(/^time\s+/, "")
+      .trim();
+    if (c === before) break;
+  }
+  return c;
+}
+
+/** "Running npm test", or Claude's own description when the command is long or a script. */
+export function describeCommand(cmd: string, description: string, max = 60): string {
+  const core = coreCommand(cmd);
+  const scripty = /<<|\(\)\s*\{|\n/.test(cmd) || /\b(?:python3?|node|ruby|perl)\s+-[ec]?\s/.test(core);
+  const desc = description.trim().replace(/\.$/, "");
+  if (desc && (scripty || core.length > max - 8 || !core)) return clip(desc[0].toUpperCase() + desc.slice(1), max);
+  if (!core) return "Running a command";
+  return clip(`Running ${core}`, max);
+}
+
+/** Markdown off for tiny screens: `code`, **bold**, _em_, headings, list markers, links. */
+export function plainText(s: string): string {
+  return s
+    .replace(/```[a-z]*\n?([\s\S]*?)```/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/(^|\s)_([^_]+)_(?=\s|$)/g, "$1$2")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^\s*[-*]\s+/gm, "• ")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 }
 
 /** Summary and detail for a permission request shown on the watch. */

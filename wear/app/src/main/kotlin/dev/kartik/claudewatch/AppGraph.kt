@@ -41,10 +41,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * App-wide singletons and the glue between the protocol core and Android: lifecycle-driven
@@ -90,6 +94,9 @@ class AppGraph(val context: Context) {
                 core.store.expirePermissions(System.currentTimeMillis())
             }
         }
+
+        scope.launch { connectionWatchdog() }
+        registerScreenOn()
 
         // Main thread: lifecycle observers must be added there.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
@@ -138,6 +145,94 @@ class AppGraph(val context: Context) {
 
     fun connectIfPaired() {
         _credentials.value?.let { client.connect(it) }
+    }
+
+    /** The Reconnect button: drop whatever attempt is in flight and start a fresh one now. */
+    fun reconnectNow() {
+        val creds = _credentials.value ?: return
+        Log.d("ClaudeWatch", "reconnect requested")
+        client.disconnect()
+        client.connect(creds)
+    }
+
+    private fun shouldBeConnected(): Boolean =
+        _credentials.value != null && (_foreground.value || settings.value.stayConnected)
+
+    /**
+     * Keeps the link alive without the user doing anything. Seen on a real watch: overnight the app
+     * ended up disconnected and never came back. Stuck attempts (wifi asleep, Doze) are restarted,
+     * and an idle client that should be connected is started again.
+     */
+    private suspend fun connectionWatchdog() {
+        var connectingSince = 0L
+        while (true) {
+            delay(10_000)
+            if (!shouldBeConnected()) { connectingSince = 0L; continue }
+            val st = client.state.value
+            val now = System.currentTimeMillis()
+            when (st) {
+                is ConnState.Connecting -> {
+                    if (connectingSince == 0L) connectingSince = now
+                    if (now - connectingSince > STUCK_CONNECTING_MS) {
+                        Log.d("ClaudeWatch", "watchdog: connecting for ${(now - connectingSince) / 1000}s, restarting")
+                        connectingSince = 0L
+                        reconnectNow()
+                    }
+                }
+                ConnState.Idle -> { connectingSince = 0L; connectIfPaired() }
+                is ConnState.Retrying, is ConnState.Failed -> { connectingSince = 0L; rediscoverIfMoved() }
+                else -> connectingSince = 0L
+            }
+        }
+    }
+
+    private var lastRediscover = 0L
+
+    /**
+     * The Mac's IP changes when it switches networks (seen: phone hotspot 10.65.111.85 -> home wifi
+     * 192.168.1.8), and the watch kept retrying the address it paired on. While unreachable, browse
+     * mDNS (at most once a minute) for the same Mac by bridgeId and move to its new address.
+     */
+    private suspend fun rediscoverIfMoved() {
+        val creds = _credentials.value ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastRediscover < REDISCOVER_EVERY_MS) return
+        lastRediscover = now
+        network.acquireWifi(NetworkBinder.HOLDER_DISCOVERY)
+        try {
+            val found = withTimeoutOrNull(12_000) {
+                nsd.discover().map { list -> list.firstOrNull { it.bridgeId == creds.bridgeId } }.filterNotNull().first()
+            }
+            if (found != null && (found.host != creds.host || found.port != creds.port)) {
+                Log.d("ClaudeWatch", "Mac moved to ${found.host}:${found.port}")
+                val moved = creds.copy(host = found.host, port = found.port)
+                secureStore.save(moved)
+                _credentials.value = moved
+                reconnectNow()
+            }
+        } catch (e: Exception) {
+            Log.w("ClaudeWatch", "rediscovery failed", e)
+        } finally {
+            network.releaseWifi(NetworkBinder.HOLDER_DISCOVERY)
+        }
+    }
+
+    /** Screen on (wrist raised): if we're not connected, skip the backoff wait and try right away. */
+    private fun registerScreenOn() {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context?, intent: Intent?) {
+                if (client.state.value !is ConnState.Connected && shouldBeConnected()) {
+                    connectIfPaired()
+                    client.nudge()
+                }
+            }
+        }
+        runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(
+                context, receiver, android.content.IntentFilter(Intent.ACTION_SCREEN_ON),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
     }
 
     /** Called by the pairing flow once the Mac has issued credentials. */
@@ -207,10 +302,13 @@ class AppGraph(val context: Context) {
             top.state == SessionStatus.WORKING -> "${top.displayName}: ${top.activity ?: "working"}"
             else -> "All quiet"
         }
-        return TileSnapshot(c.working, c.needsYou, c.done, headline.take(80), connected, creds != null)
+        return TileSnapshot(c.working, c.needsYou, c.idle, headline.take(80), connected, creds != null)
     }
 
     companion object {
+        private const val STUCK_CONNECTING_MS = 25_000L
+        private const val REDISCOVER_EVERY_MS = 60_000L
+
         fun get(context: Context): AppGraph = (context.applicationContext as ClaudeWatchApp).graph
 
         private fun deviceName(context: Context): String =

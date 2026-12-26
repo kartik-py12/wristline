@@ -19,7 +19,7 @@ import dev.kartik.claudewatch.data.TileSnapshot
 import dev.kartik.claudewatch.data.TileSnapshotStore
 
 /**
- * Tile (design screen 8): "Claude Code", three counts (working / needs you / done), the top
+ * Tile (design screen 8): "Claude Code", three counts (working / needs you / idle), the top
  * needs-you line and an Open pill. Reads the snapshot the app writes; the app pushes an update
  * whenever the counts change.
  */
@@ -66,7 +66,7 @@ class SessionsTileService : TileService() {
                     .addContent(hSpacer(16f))
                     .addContent(count(s.needsYou, "needs you", NEEDS_YOU))
                     .addContent(hSpacer(16f))
-                    .addContent(count(s.done, "done", DONE))
+                    .addContent(count(s.done, "idle", DONE))
                     .build(),
             )
             .addContent(spacer(8f))

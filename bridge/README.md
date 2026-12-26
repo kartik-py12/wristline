@@ -178,14 +178,20 @@ Works unchanged: on the watch, type the Mac's Tailscale IP or MagicDNS name with
 
 - The transcript JSONL format is not a documented API; the parser is defensive, but a Claude Code update
   could change what shows up in events (status from hooks keeps working).
-- Prompts can only be typed into sessions running in tmux. Sessions in a plain terminal window are view-only
-  until they are idle (then the SDK path can resume them headless — that runs a separate Claude Code process
-  on the same conversation, so don't also type into the old terminal at the same time).
+- Prompts can only be typed into sessions running in tmux. Sessions in a plain terminal window are view-only.
+  Once such a session's process has exited, the SDK path can resume it headless. While Claude Code still has
+  it open (it writes `~/.claude/sessions/<pid>.json` for every running session), the bridge refuses the SDK
+  path, because a second process on the same conversation would fork it.
+- After a bridge restart, live sessions are matched back to their tmux pane through that pid file and
+  `tmux list-panes` (default tmux server only), so they stay steerable without a new hook event.
 - The SDK path uses the Agent SDK's bundled Claude Code binary and your normal Claude Code login on the Mac;
   set `CLAUDE_WATCH_CLAUDE_BIN` to use your installed `claude` instead.
-- While a watch is connected, a permission prompt waits for the watch first (up to the timeout) before the
-  terminal prompt shows, if your Claude Code version holds the terminal dialog until the hook returns.
-- Whether `by: "terminal"` resolutions were allow or deny is inferred from the session's next hook event.
+- Permission prompts: tested with Claude Code 2.1.353 — the terminal shows its own dialog at the same time as
+  the watch, so whichever you answer first wins. Answering in the terminal reaches the watch within ~2 s.
+- Whether `by: "terminal"` resolutions were allow or deny is inferred from what the session does next.
+- Todos: Claude Code 2.1.353 gives interactive and `-p` sessions no todo tool (no `TodoWrite`, no
+  `TaskCreate`/`TaskUpdate`); only background-agent sessions have the Task tools. Without them `todos` stays
+  empty and the watch hides the progress ring and the "4/7" count.
 - One watch can be pairing at a time. A pairing connection is held open (no reply to its `confirm`) until you
   type the code, up to the 5‑minute window — the watch must not time out sooner.
 - `claude-watch start` runs in the foreground; to run it at login, wrap it in a launchd agent or a tmux window.

@@ -36,7 +36,7 @@ export async function findRecentTranscripts(claudeDir: string, maxAgeMs: number)
       const file = path.join(dir, f.name);
       try {
         const st = await fs.promises.stat(file);
-        if (now - st.mtimeMs <= maxAgeMs) out.push({ sessionId, file, mtimeMs: st.mtimeMs });
+        if (now - st.mtimeMs <= maxAgeMs) out.push({ sessionId, file, mtimeMs: Math.floor(st.mtimeMs) }); // macOS mtimes have sub-ms fractions; the protocol uses integer ms
       } catch {
         /* vanished */
       }

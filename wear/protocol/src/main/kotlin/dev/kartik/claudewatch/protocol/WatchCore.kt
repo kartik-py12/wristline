@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
-data class AckResult(val ok: Boolean, val via: String? = null, val error: String? = null)
+data class AckResult(val ok: Boolean, val via: String? = null, val error: String? = null, val sessionId: String? = null)
 
 /**
  * Glue between [WatchClient] and [SessionStore]: feeds every message into the store, refreshes
@@ -71,6 +71,32 @@ class WatchCore(
         client.send(Out.unsubscribe(sessionId))
     }
 
+    /** Ask for the session's summary + suggested replies; the fresh one may arrive later as a push. */
+    suspend fun requestInsight(sessionId: String): Boolean = runCatching {
+        val r = client.request { Out.insight(it, sessionId) }
+        if (r is Inbound.Insight) store.apply(r)
+        r is Inbound.Insight
+    }.getOrDefault(false)
+
+    /** Load the page of events before the oldest one held. Returns false when there was nothing older or it failed. */
+    suspend fun loadOlder(sessionId: String, limit: Int = 40): Boolean = runCatching {
+        val oldest = store.state.value.events[sessionId]?.firstOrNull()?.ts
+        val r = client.request { Out.history(it, sessionId, oldest, limit) }
+        if (r is Inbound.History) {
+            val before = store.state.value.events[sessionId]?.size ?: 0
+            store.apply(r)
+            (store.state.value.events[sessionId]?.size ?: 0) > before
+        } else false
+    }.getOrDefault(false)
+
+    /** Folders on the Mac to start a new session in, most recent first. */
+    suspend fun projects(): List<Project> = runCatching {
+        (client.request { Out.projectsList(it) } as? Inbound.Projects)?.projects.orEmpty()
+    }.getOrDefault(emptyList())
+
+    /** Start a Claude Code background session in [cwd] with a first prompt. */
+    suspend fun createSession(cwd: String, prompt: String): AckResult = ack { Out.sessionCreate(it, cwd, prompt) }
+
     suspend fun sendPrompt(sessionId: String, text: String): AckResult = ack { Out.promptSend(it, sessionId, text) }
     suspend fun interrupt(sessionId: String): AckResult = ack { Out.interrupt(it, sessionId) }
     suspend fun respondPermission(requestId: String, allow: Boolean, message: String? = null): AckResult =
@@ -87,7 +113,7 @@ class WatchCore(
 
     private suspend fun ack(build: (String) -> kotlinx.serialization.json.JsonObject): AckResult = try {
         when (val r = client.request(build)) {
-            is Inbound.Ack -> AckResult(r.ok, r.via, r.error)
+            is Inbound.Ack -> AckResult(r.ok, r.via, r.error, r.sessionId)
             is Inbound.Error -> AckResult(false, error = r.message.ifBlank { r.code })
             else -> AckResult(false, error = "unexpected reply")
         }

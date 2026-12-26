@@ -49,6 +49,17 @@ export class Tmux {
     if (r.code !== 0) throw new Error(`tmux send-keys failed: ${r.stderr.trim()}`);
   }
 
+  /** Panes of the default tmux server: pane id -> pid of the pane's first process. */
+  async listPanes(): Promise<Array<{ pane: string; pid: number }>> {
+    const r = await this.runner(this.bin, ["list-panes", "-a", "-F", "#{pane_id} #{pane_pid}"]);
+    if (r.code !== 0) return [];
+    return r.stdout
+      .split("\n")
+      .map((l) => l.trim().split(" "))
+      .filter(([p, n]) => PANE_RE.test(p ?? "") && /^\d+$/.test(n ?? ""))
+      .map(([p, n]) => ({ pane: p, pid: Number(n) }));
+  }
+
   async sendEscape(ref: PaneRef): Promise<void> {
     if (!PANE_RE.test(ref.pane)) throw new Error("bad tmux pane id");
     const r = await this.tmux(ref, ["send-keys", "-t", ref.pane, "Escape"]);

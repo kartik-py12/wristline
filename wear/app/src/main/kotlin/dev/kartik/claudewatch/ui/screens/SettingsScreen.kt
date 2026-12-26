@@ -60,7 +60,11 @@ fun SettingsScreen(graph: AppGraph, onEditReplies: () -> Unit, onPairNew: () -> 
             )
         }
         item {
-            RowCard(title = "Quick replies", subtitle = "${settings.quickReplies.size} replies · edit", onClick = onEditReplies)
+            RowCard(
+                title = "Saved replies",
+                subtitle = if (settings.quickReplies.isEmpty()) "Claude suggests replies · add your own" else "${settings.quickReplies.size} saved · edit",
+                onClick = onEditReplies,
+            )
         }
         item {
             ToggleRow("Haptics", "Buzz for approvals, replies and done", settings.haptics) {

@@ -126,3 +126,48 @@ test("editHooks writes a backup and the merged file", async () => {
   assert.match(lineDiff("a\nb\nc", "a\nx\nc"), /- b\n\+ x/);
   assert.ok(fs.existsSync(path.join(FIXTURES, "transcript.jsonl")));
 });
+
+// Line shapes copied from a real Claude Code 2.1.353 transcript (Dec 2026), trimmed.
+test("real 2.1.353 shapes: queued prompt, task notification, interrupt with hooks, edit counts", () => {
+  const store = new SessionStore(0);
+  const rec = store.ensure("s1", { cwd: "/tmp/p" });
+  rec.hookSeen = true; // hooks installed: transcript normally doesn't drive status
+  const interrupted: string[] = [];
+  store.on("interrupted", (id: string) => interrupted.push(id));
+  const ts = "2026-12-20T14:04:00.000Z";
+  const line = (o: Record<string, unknown>) => applyTranscriptLine(store, rec, { timestamp: ts, sessionId: "s1", ...o }, true);
+  store.patch("s1", { status: "working" });
+
+  line({ type: "assistant", message: { model: "claude-haiku-5-5", content: [{ type: "tool_use", id: "e1", name: "Edit", input: { file_path: "/tmp/p/math.js" } }] } });
+  line({ type: "user", message: { role: "user", content: [{ tool_use_id: "e1", type: "tool_result", content: "ok" }] },
+    toolUseResult: { filePath: "/tmp/p/math.js", structuredPatch: [{ oldStart: 11, oldLines: 3, newStart: 11, newLines: 5, lines: [" }", "+a", "+b", "+c", "-d", " x"] }] } });
+  line({ type: "assistant", message: { content: [{ type: "tool_use", id: "w1", name: "Write", input: { file_path: "/tmp/p/new.js" } }] } });
+  line({ type: "user", message: { role: "user", content: [{ tool_use_id: "w1", type: "tool_result", content: "File created" }] },
+    toolUseResult: { type: "create", filePath: "/tmp/p/new.js", content: "one\ntwo\n", structuredPatch: [] } });
+  line({ type: "queue-operation", operation: "enqueue", content: "MIDTURN please" });
+  line({ type: "attachment", attachment: { type: "queued_command", prompt: "MIDTURN please", commandMode: "prompt", origin: { kind: "human" } } });
+  line({ type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"sleep\" completed (exit code 0)</summary>\n</task-notification>" } });
+  line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user for tool use]" }] } });
+
+  const ev = rec.events.map((e) => `${e.kind}:${e.text}`);
+  assert.ok(ev.includes("tool_result:Updated math.js +3 \u22121"), ev.join(" | "));
+  assert.ok(ev.includes("tool_result:Updated new.js +2 \u22120"), ev.join(" | "));
+  assert.ok(ev.includes("user_prompt:MIDTURN please"));
+  assert.ok(ev.includes('notification:Background command "sleep" completed (exit code 0)'));
+  assert.ok(!ev.some((e) => e.startsWith("user_prompt:<task-notification>")));
+  assert.equal(rec.session.status, "waiting_input");
+  assert.equal(rec.session.activity, "Interrupted");
+  assert.deepEqual(interrupted, ["s1"]);
+  store.close();
+});
+
+test("watch-friendly text: commands without cd noise, markdown stripped, insight parsing", async () => {
+  const { describeTool, plainText } = await import("../src/text.js");
+  const { parseInsight } = await import("../src/insight.js");
+  assert.equal(describeTool("Bash", { command: "cd /Users/k/code/x && npm test" }), "Running npm test");
+  assert.equal(describeTool("Bash", { command: "FOO=1 timeout 60 node --test" }), "Running node --test");
+  assert.equal(describeTool("Bash", { command: "python3 - <<'EOF'\nprint(1)\nEOF", description: "count rows" }), "Count rows");
+  assert.equal(plainText("Run `npm test` and **then** see [docs](http://x)"), "Run npm test and then see docs");
+  assert.equal(parseInsight("nope"), null);
+  assert.deepEqual(parseInsight('x {"summary":"S","replies":["a"," a ","b"]} y'), { summary: "S", replies: ["a", "b"] });
+});

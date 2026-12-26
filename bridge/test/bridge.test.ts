@@ -1,3 +1,4 @@
+import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -5,6 +6,8 @@ import test from "node:test";
 import WebSocket, { WebSocketServer } from "ws";
 import { statePath } from "../src/state.js";
 import { FakeWatch, HandshakeError, generateCode, type WatchCreds } from "./fake-watch.js";
+import { InsightService } from "../src/insight.js";
+import { TerminalApp } from "../src/terminal.js";
 import { SESSION_ID, hookFixture, sleep, startBridge, waitFor, type TestBridge } from "./helpers.js";
 
 async function pairWatch(tb: TestBridge, code = generateCode()): Promise<FakeWatch> {
@@ -201,6 +204,16 @@ test("discovery: transcripts modified in the last 24 h appear as idle sessions",
     const snap = await w.request({ t: "session.subscribe", sessionId: SESSION_ID });
     assert.ok(snap.events.length >= 8 && snap.events.length <= 50);
     assert.ok(snap.events[0].ts <= snap.events.at(-1).ts, "oldest first");
+    // macOS mtimes have sub-millisecond fractions; a real watch parses epoch ms as Long and drops the
+    // whole connection on "1797775526006.8647". Rediscover with such an mtime and check the wire.
+    tb.bridge.store.remove(SESSION_ID);
+    const t = (Date.now() + 5000) / 1000 + 0.0001234;
+    fs.utimesSync(tb.transcript, t, t);
+    await tb.bridge.discover();
+    const list = await w.request({ t: "sessions.list" });
+    const s = list.sessions.find((x: any) => x.id === SESSION_ID);
+    assert.ok(s, "rediscovered");
+    for (const k of ["startedAt", "lastActivityAt"]) assert.ok(Number.isInteger(s[k]), `${k} = ${s[k]}`);
   } finally {
     await tb.bridge.stop();
   }
@@ -366,7 +379,7 @@ test("SDK delivery for idle sessions routes canUseTool to the watch", async () =
     let list = await w.request({ t: "sessions.list" });
     const s = list.sessions.find((x: any) => x.id === SESSION_ID);
     assert.equal(s.status, "idle");
-    assert.deepEqual(s.controllable, { tmux: false, sdk: true });
+    assert.deepEqual(s.controllable, { tmux: false, sdk: true, terminal: false, agent: false });
     const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "push it" });
     assert.equal(ack.ok, true);
     assert.equal(ack.via, "sdk");
@@ -380,6 +393,119 @@ test("SDK delivery for idle sessions routes canUseTool to the watch", async () =
     assert.equal(calls[0].options.env.CLAUDE_WATCH_SDK, "1");
     await waitFor(() => !tb.bridge.store.get(SESSION_ID)!.sdkRunning, 3000, "sdk done");
     assert.equal(tb.bridge.store.get(SESSION_ID)!.session.status, "idle");
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("SDK delivery is refused while a live Claude Code process has the session open", async () => {
+  const calls: any[] = [];
+  const fakeSdk = { query: (a: any) => (calls.push(a), (async function* () {})()) };
+  const tb = await startBridge({ withTranscript: true, sdk: true, sdkLoader: async () => fakeSdk });
+  try {
+    // Claude Code's own marker for a running session: ~/.claude/sessions/<pid>.json (our pid is alive).
+    fs.mkdirSync(path.join(tb.claudeDir, "sessions"), { recursive: true });
+    const marker = path.join(tb.claudeDir, "sessions", `${process.pid}.json`);
+    fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, sessionId: SESSION_ID, cwd: "/x", kind: "interactive" }));
+    const w = await pairWatch(tb);
+    const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "hi" });
+    assert.equal(ack.ok, false);
+    assert.match(ack.error, /still open in a terminal/);
+    assert.equal(calls.length, 0);
+    await waitFor(async () => (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID).controllable.sdk === false, 3000, "sdk off");
+    // Process gone (stale marker with a dead pid): headless resume works again.
+    fs.writeFileSync(marker, JSON.stringify({ pid: 2 ** 22 + 12345, sessionId: SESSION_ID }));
+    const ack2 = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "hi" });
+    assert.equal(ack2.ok, true);
+    assert.equal(ack2.via, "sdk");
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("after a bridge restart, a live session is found again in its tmux pane", async () => {
+  const sent: string[] = [];
+  const tmux = {
+    listPanes: async () => [{ pane: "%7", pid: process.pid }],
+    paneAlive: async (r: any) => r.pane === "%7",
+    sendPrompt: async (_r: any, text: string) => void sent.push(text),
+    sendEscape: async () => undefined,
+    available: async () => true,
+  } as any;
+  const marker = (dir: string) => {
+    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SESSION_ID }));
+  };
+  const tb = await startBridge({ withTranscript: true, tmux, discover: false });
+  try {
+    marker(tb.claudeDir);
+    await tb.bridge.discover();
+    const w = await pairWatch(tb);
+    const s = (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID);
+    assert.deepEqual(s.controllable, { tmux: true, sdk: false, terminal: false, agent: false });
+    const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "run the tests" });
+    assert.deepEqual([ack.ok, ack.via], [true, "tmux"]);
+    assert.deepEqual(sent, ["run the tests"]);
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("insight: pushed to subscribers after subscribe, cached until the session moves on; history pages back", async () => {
+  const prompts: string[] = [];
+  const insights = new InsightService(async (p) => {
+    prompts.push(p);
+    return 'Sure:\n{"summary":"Fixed the login test; waiting for you.","replies":["Run the tests","Commit it","Run the tests","Open a PR","Explain the fix"]}';
+  }, true);
+  const tb = await startBridge({ withTranscript: true, insights });
+  try {
+    const w = await pairWatch(tb);
+    await w.request({ t: "session.subscribe", sessionId: SESSION_ID });
+    const ins = await w.next((m) => m.t === "session.insight" && !m.pending && m.summary, 3000);
+    assert.equal(ins.summary, "Fixed the login test; waiting for you.");
+    assert.deepEqual(ins.replies, ["Run the tests", "Commit it", "Open a PR", "Explain the fix"]); // de-duplicated, max 4
+    assert.match(prompts[0], /Project: pulse-api/);
+    assert.match(prompts[0], /USER: /);
+    // Asking again with nothing new: answered from cache, no new model call.
+    const again = await w.request({ t: "session.insight", sessionId: SESSION_ID });
+    assert.equal(again.pending, false);
+    assert.equal(again.summary, ins.summary);
+    assert.equal(prompts.length, 1);
+
+    // History: newest page first, then older with `before`, inclusive of the boundary timestamp.
+    const p1 = await w.request({ t: "session.history", sessionId: SESSION_ID, limit: 4 });
+    assert.equal(p1.events.length, 4);
+    assert.equal(p1.more, true);
+    const p2 = await w.request({ t: "session.history", sessionId: SESSION_ID, before: p1.events[0].ts, limit: 100 });
+    assert.ok(p2.events.length >= 1 && p2.more === false);
+    assert.ok(p2.events.every((e: any) => e.ts <= p1.events[0].ts));
+  } finally {
+    await tb.bridge.stop();
+  }
+});
+
+test("a live session in a Terminal.app tab gets prompts typed there (stubbed osascript)", async () => {
+  const calls: string[][] = [];
+  const runner = async (cmd: string, args: string[]) => {
+    calls.push([cmd, ...args]);
+    if (cmd === "ps") return { code: 0, stdout: "ttys042\n", stderr: "" };
+    if (cmd === "osascript") return { code: 0, stdout: args[3] === "probe" ? "found" : "typed", stderr: "" };
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  const tb = await startBridge({ withTranscript: true, terminal: new TerminalApp(runner as any, true), discover: false });
+  try {
+    fs.mkdirSync(path.join(tb.claudeDir, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(tb.claudeDir, "sessions", `${process.pid}.json`), JSON.stringify({ pid: process.pid, sessionId: SESSION_ID }));
+    await tb.bridge.discover();
+    const w = await pairWatch(tb);
+    const s = (await w.request({ t: "sessions.list" })).sessions.find((x: any) => x.id === SESSION_ID);
+    assert.deepEqual(s.controllable, { tmux: false, sdk: false, terminal: true, agent: false });
+    const ack = await w.request({ t: "prompt.send", sessionId: SESSION_ID, text: "run the\ntests" });
+    assert.deepEqual([ack.ok, ack.via], [true, "terminal"]);
+    const typed = calls.find((c) => c[0] === "osascript" && c[4] === "type")!;
+    assert.deepEqual(typed.slice(3), ["/dev/ttys042", "type", "run the tests"]); // text passed as an argument
+    const stop = await w.request({ t: "session.interrupt", sessionId: SESSION_ID });
+    assert.deepEqual([stop.ok, stop.via], [true, "terminal"]);
   } finally {
     await tb.bridge.stop();
   }
@@ -415,7 +541,7 @@ test("stt: no key -> clear error; with key -> proxied to (fake) Deepgram", async
     const w = await pairWatch(tb);
     let ack = await w.request({ t: "stt.start", streamId: "s1", sampleRate: 16000, encoding: "linear16", channels: 1 });
     assert.equal(ack.ok, false);
-    assert.match(ack.error, /Deepgram API key/);
+    assert.match(ack.error, /No Deepgram key/);
 
     process.env.DEEPGRAM_API_KEY = "test-key";
     process.env.CLAUDE_WATCH_DEEPGRAM_URL = `ws://127.0.0.1:${(dg.address() as any).port}/v1/listen`;

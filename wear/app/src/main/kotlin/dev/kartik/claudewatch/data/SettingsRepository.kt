@@ -45,7 +45,8 @@ class SettingsRepository(private val context: Context) {
     suspend fun setLastManualHost(host: String) { context.dataStore.edit { it[LAST_HOST] = host } }
 
     companion object {
-        val DEFAULT_REPLIES = listOf("Continue", "Yes, go ahead", "Run the tests", "Commit it")
+        /** No built-in replies: suggestions come from Claude per session; these are only the user's own. */
+        val DEFAULT_REPLIES = emptyList<String>()
         private val QUICK_REPLIES = stringPreferencesKey("quick_replies")
         private val HAPTICS = booleanPreferencesKey("haptics")
         private val STAY_CONNECTED = booleanPreferencesKey("stay_connected")

@@ -23,8 +23,10 @@ export interface Session {
   lastMessage: string;
   todos: Todo[];
   pendingPermissionId: string | null;
-  controllable: { tmux: boolean; sdk: boolean };
+  controllable: { tmux: boolean; sdk: boolean; terminal: boolean; agent: boolean };
   model: string | null;
+  /** A Claude Code process still has this session open (so idle means "paused", not "done"). */
+  open: boolean;
 }
 
 export type EventKind =
@@ -63,6 +65,12 @@ export interface SessionRecord {
   toolNames: Map<string, string>;
   toolInputs: Map<string, Record<string, unknown>>;
   sdkRunning: boolean;
+  /** Pid of a running Claude Code process that has this session open (not one the bridge started). */
+  livePid: number | null;
+  /** tty of that process when it runs in a Terminal.app tab (prompts can be typed there). */
+  terminalTty: string | null;
+  /** Short id when this is a Claude Code background session (`claude attach <id>`). */
+  agentId: string | null;
 }
 
 const MAX_EVENTS = 200;
@@ -73,7 +81,7 @@ export class SessionStore extends EventEmitter {
   private pending = new Map<string, NodeJS.Timeout>();
   sdkAvailable = false;
 
-  constructor(private coalesceMs = 150) {
+  constructor(private coalesceMs = 150, private maxEvents = MAX_EVENTS) {
     super();
   }
 
@@ -98,7 +106,7 @@ export class SessionStore extends EventEmitter {
       if (init.cwd && !rec.session.cwd) this.setCwd(rec, init.cwd);
       return rec;
     }
-    const now = init.ts ?? Date.now();
+    const now = Math.floor(init.ts ?? Date.now()); // epoch ms must be integers (the watch parses them as Long)
     rec = {
       session: {
         id,
@@ -112,8 +120,9 @@ export class SessionStore extends EventEmitter {
         lastMessage: "",
         todos: [],
         pendingPermissionId: null,
-        controllable: { tmux: false, sdk: false },
+        controllable: { tmux: false, sdk: false, terminal: false, agent: false },
         model: null,
+        open: false,
       },
       events: [],
       transcriptPath: null,
@@ -127,6 +136,9 @@ export class SessionStore extends EventEmitter {
       toolNames: new Map(),
       toolInputs: new Map(),
       sdkRunning: false,
+      livePid: null,
+      terminalTty: null,
+      agentId: null,
     };
     this.recs.set(id, rec);
     this.refreshControllable(rec);
@@ -134,8 +146,12 @@ export class SessionStore extends EventEmitter {
     return rec;
   }
 
+  /**
+   * The session's folder is where it started. Later transcript lines and hooks carry the folder of
+   * the last command (`cd` inside Bash), which renamed sessions on the watch as Claude moved around.
+   */
   setCwd(rec: SessionRecord, cwd: string): void {
-    if (!cwd || rec.session.cwd === cwd) return;
+    if (!cwd || rec.session.cwd) return;
     rec.session.cwd = cwd;
     if (!rec.customName) rec.session.name = path.basename(cwd) || cwd;
   }
@@ -149,9 +165,12 @@ export class SessionStore extends EventEmitter {
 
   refreshControllable(rec: SessionRecord): void {
     const s = rec.session;
+    const tmux = !!rec.tmuxPane && rec.tmuxAlive;
     s.controllable = {
-      tmux: !!rec.tmuxPane && rec.tmuxAlive,
-      sdk: this.sdkAvailable && !rec.sdkRunning && (s.status === "idle" || s.status === "ended"),
+      tmux,
+      sdk: this.sdkAvailable && !rec.sdkRunning && !rec.livePid && (s.status === "idle" || s.status === "ended"),
+      terminal: !tmux && !!rec.livePid && !!rec.terminalTty,
+      agent: !tmux && !rec.terminalTty && !!rec.agentId,
     };
   }
 
@@ -181,7 +200,7 @@ export class SessionStore extends EventEmitter {
     if (!rec) return;
     ev.text = ev.text.length > 500 ? ev.text.slice(0, 499) + "…" : ev.text;
     rec.events.push(ev);
-    if (rec.events.length > MAX_EVENTS) rec.events.splice(0, rec.events.length - MAX_EVENTS);
+    if (rec.events.length > this.maxEvents) rec.events.splice(0, rec.events.length - this.maxEvents);
     if (!opts.silent) this.emit("event", id, ev);
   }
 

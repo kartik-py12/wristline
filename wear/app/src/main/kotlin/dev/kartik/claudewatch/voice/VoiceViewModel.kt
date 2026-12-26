@@ -108,7 +108,9 @@ class VoiceViewModel(private val graph: AppGraph, private val sessionId: String)
                 return@launch
             }
             _ui.update { it.copy(phase = VoicePhase.Sending) }
-            val ack = graph.core.sendPrompt(sessionId, text)
+            // "new:<folder>" means: start a new background session there with this as its first prompt.
+            val ack = if (sessionId.startsWith(NEW_SESSION_PREFIX)) graph.core.createSession(sessionId.removePrefix(NEW_SESSION_PREFIX), text)
+            else graph.core.sendPrompt(sessionId, text)
             _ui.update {
                 if (ack.ok) it.copy(phase = VoicePhase.Sent)
                 else it.copy(phase = VoicePhase.Failed, error = ack.error ?: "Not sent")
@@ -126,7 +128,8 @@ class VoiceViewModel(private val graph: AppGraph, private val sessionId: String)
         streamId = null
     }
 
-    private companion object {
-        const val FINAL_WAIT_MS = 2_500L
+    companion object {
+        private const val FINAL_WAIT_MS = 2_500L
+        const val NEW_SESSION_PREFIX = "new:"
     }
 }
