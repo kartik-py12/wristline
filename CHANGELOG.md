@@ -1,0 +1,39 @@
+# Changelog
+
+All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-26
+
+First public version.
+
+### Watch app (Wear OS)
+
+- Pair with a Mac found on the network (mDNS) or typed by address; the watch shows an 8-digit one-time code you type on the Mac.
+- Session list with the sessions that need you first, and a live status for each.
+- Session detail: progress ring from the session's to-do list, current activity, branch, Claude's last message, and a "So far" summary.
+- Approve or deny permission prompts, with a buzz, a full-screen alert and a countdown before the terminal takes over.
+- Send prompts by voice (Deepgram through the Mac, or the watch's own speech recognizer as a fallback), by suggested and saved quick replies, or by typing.
+- Stop a working session (Esc), and start a new session in a project folder on the Mac.
+- Full activity feed with earlier history.
+- Tile and complication with live session counts.
+- Settings: stay connected in the background, haptics, edit saved replies, unpair.
+
+### Mac bridge (`claude-watch` CLI)
+
+- Tracks every Claude Code session through hooks and transcripts, including sessions that were already running.
+- Encrypted WebSocket server for paired watches (ECDH P-256, HKDF, AES-256-GCM, replay protection) and a loopback-only, token-protected hook port.
+- Permission prompts routed to the watch, with fallback to the terminal prompt.
+- Prompt delivery into tmux panes, Terminal.app tabs and Claude Code background sessions, or as a headless resume through the Claude Agent SDK.
+- New sessions started from the watch in known project folders.
+- "So far" summaries and suggested replies from a small headless Claude Code run.
+- Deepgram speech-to-text proxy; the API key stays in the Mac's Keychain.
+- Commands: `start`, `pair`, `devices`, `unpair`, `install-hooks`, `uninstall-hooks`, `run`, `status`.
+
+### Project
+
+- CI builds the APK and runs the protocol and bridge tests; tagged releases attach the APK.
+
+[Unreleased]: https://github.com/kartik-py12/claude-watch/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kartik-py12/claude-watch/releases/tag/v0.1.0

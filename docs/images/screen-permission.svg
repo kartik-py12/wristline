@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="450" height="450" viewBox="0 0 450 450" role="img" aria-labelledby="t">
+  <title id="t">Permission prompt: allow or deny a tool run from the watch (design render)</title>
+  <defs>
+    <clipPath id="screen"><circle cx="150" cy="150" r="150"/></clipPath>
+  </defs>
+  <circle cx="225" cy="225" r="220" fill="#FFD166"/>
+  <circle cx="225" cy="225" r="217" fill="#2A2826"/>
+  <circle cx="225" cy="225" r="204" fill="#000"/>
+  <g transform="translate(225 225) scale(1.36) translate(-150 -150)" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+    <g clip-path="url(#screen)">
+      <g transform="translate(137 67) scale(1.08333)" fill="none" stroke="#FFD166" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M12 9v4M12 16h.01"/></g>
+      <text x="150" y="116" font-size="14" fill="#F2EDE8" font-weight="600" text-anchor="middle">payments-api wants to run</text>
+      <rect x="72" y="127" width="156" height="30" rx="8" fill="#1C1A19"/>
+      <text x="150" y="147" font-size="13" fill="#F2EDE8" font-weight="500" text-anchor="middle" font-family="JetBrains Mono, SF Mono, Menlo, Consolas, monospace">npm install ws@8</text>
+      <text x="150" y="175" font-size="11" fill="#A39B93" text-anchor="middle">Bash · payments-api · 1:45</text>
+      <circle cx="112" cy="214" r="27" fill="#2A2826"/><g transform="translate(101 203) scale(0.916667)" fill="none" stroke="#F08A7E" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6L6 18"/></g>
+      <circle cx="188" cy="214" r="27" fill="#D97757"/><g transform="translate(176 202) scale(1)" fill="none" stroke="#000" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></g>
+    </g>
+  </g>
+</svg>

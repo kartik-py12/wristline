@@ -1,0 +1,46 @@
+# Security policy
+
+## Supported versions
+
+Only the latest release gets security fixes.
+
+| Version | Supported |
+|---|---|
+| Latest release | Yes |
+| Older releases | No |
+
+## Reporting a vulnerability
+
+Please report security problems privately, not in a public issue.
+
+1. Go to the repository's **Security** tab.
+2. Click **Report a vulnerability** to open a private security advisory.
+3. Describe the problem, how to reproduce it and what an attacker could do with it.
+
+You'll get a reply in the advisory. Please give a reasonable amount of time for a fix before sharing details publicly.
+
+## Scope
+
+In scope:
+
+- The pairing and authentication handshake, the encrypted frames and anything else in [PROTOCOL.md](PROTOCOL.md).
+- The Mac bridge (`bridge/`): the watch WebSocket on port 47821, the loopback hook and CLI port 47822, the hooks it installs into Claude Code settings, prompt delivery, and how it stores state and secrets.
+- The Wear OS app (`wear/`): key storage, host checks, notifications and permission handling.
+
+Out of scope:
+
+- Problems in Claude Code, the Claude Agent SDK, Deepgram, tmux, macOS or Wear OS themselves (report those to their owners).
+- Attacks that need an already unlocked paired watch or an already compromised Mac.
+- Exposing port 47821 to the internet against the docs' advice.
+
+## Known issues
+
+These are open and tracked; fixes are planned.
+
+- **Pairing code can be guessed offline by an active attacker on the same network.** During the
+  5-minute pairing window, someone on your Wi-Fi who poses as your Mac receives the watch's
+  confirmation and can try all 10^8 codes offline. Pair on a network you trust. Planned fix: a
+  PAKE (CPace or SPAKE2) or a short code compared on both screens.
+- **A prompt can reach a shell after Claude exits.** If Claude Code quits in a tmux pane or
+  Terminal.app tab that the bridge still treats as live, a prompt sent in the next few seconds is
+  typed into the shell. Planned fix: check the pane's foreground process right before typing.

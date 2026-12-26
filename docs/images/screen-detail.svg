@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="450" height="450" viewBox="0 0 450 450" role="img" aria-labelledby="t">
+  <title id="t">Session detail: progress ring, what it is doing now, a short summary, and actions (design render)</title>
+  <defs>
+    <clipPath id="screen"><circle cx="150" cy="150" r="150"/></clipPath>
+  </defs>
+  <circle cx="225" cy="225" r="220" fill="#3A3735"/>
+  <circle cx="225" cy="225" r="217" fill="#2A2826"/>
+  <circle cx="225" cy="225" r="204" fill="#000"/>
+  <g transform="translate(225 225) scale(1.36) translate(-150 -150)" font-family="Inter, -apple-system, Segoe UI, Roboto, sans-serif">
+    <g clip-path="url(#screen)">
+      <circle cx="150" cy="150" r="143" fill="none" stroke="#2A2826" stroke-width="6"/>
+      <circle cx="150" cy="150" r="143" fill="none" stroke="#D97757" stroke-width="6" stroke-linecap="round" stroke-dasharray="513 898" transform="rotate(-90 150 150)"/>
+      <text x="150" y="58" font-size="15" fill="#F2EDE8" font-weight="600" text-anchor="middle">web-app</text>
+      <circle cx="99" cy="72" r="4" fill="#D97757"/>
+      <text x="109" y="76" font-size="11" fill="#B8B0A8">Working · 18 min</text>
+      <text x="150" y="90" font-size="10" fill="#8F8780" text-anchor="middle">feat/login</text>
+      <text x="150" y="113" font-size="16" fill="#F2EDE8" font-weight="600" text-anchor="middle">Editing LoginScreen.kt</text>
+      <text x="150" y="131" font-size="12" fill="#E89A7E" text-anchor="middle">Task 4 of 7 · Add Google sign-in</text>
+      <rect x="52" y="141" width="196" height="64" rx="14" fill="#1C1A19"/>
+      <text x="150" y="157" font-size="10" fill="#E89A7E" font-weight="600" text-anchor="middle">So far · tap to read</text>
+      <text x="150" y="174" font-size="12" fill="#F2EDE8" text-anchor="middle">Added Google auth and a</text>
+      <text x="150" y="191" font-size="12" fill="#F2EDE8" text-anchor="middle">sign-in button. Tests pass.</text>
+      <circle cx="96" cy="237" r="22" fill="#D97757"/><g transform="translate(86 227) scale(0.833333)" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></g>
+      <circle cx="150" cy="237" r="22" fill="#2A2826"/><g transform="translate(140 227) scale(0.833333)" fill="none" stroke="#F2EDE8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/></g>
+      <circle cx="204" cy="237" r="22" fill="#2A2826"/><g transform="translate(194 227) scale(0.833333)" fill="none" stroke="#F2EDE8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></g>
+    </g>
+  </g>
+</svg>
