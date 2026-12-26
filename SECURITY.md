@@ -32,3 +32,15 @@ Out of scope:
 - Problems in Claude Code, the Claude Agent SDK, Deepgram, tmux, macOS or Wear OS themselves (report those to their owners).
 - Attacks that need an already unlocked paired watch or an already compromised Mac.
 - Exposing port 47821 to the internet against the docs' advice.
+
+## Known issues
+
+These are open and tracked; fixes are planned.
+
+- **Pairing code can be guessed offline by an active attacker on the same network.** During the
+  5-minute pairing window, someone on your Wi-Fi who poses as your Mac receives the watch's
+  confirmation and can try all 10^8 codes offline. Pair on a network you trust. Planned fix: a
+  PAKE (CPace or SPAKE2) or a short code compared on both screens.
+- **A prompt can reach a shell after Claude exits.** If Claude Code quits in a tmux pane or
+  Terminal.app tab that the bridge still treats as live, a prompt sent in the next few seconds is
+  typed into the shell. Planned fix: check the pane's foreground process right before typing.

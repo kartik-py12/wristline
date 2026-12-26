@@ -21,12 +21,12 @@
 
 ## Why I built this
 
-I run a lot of Claude Code sessions in my terminal and wear a Galaxy Watch7 LTE. I wanted to see what each session is doing, approve its permission prompts and give it the next instruction without walking back to my Mac. So I built a small bridge on the Mac and a watch app that talks to it over an encrypted link. I use it every day.
+I run a lot of Claude Code sessions in my terminal and wear a Galaxy Watch7 LTE. I wanted to see what each session is doing, approve its permission prompts and give it the next instruction without walking back to my Mac. So I built a small bridge on the Mac and a watch app that talks to it over an encrypted link. I use it myself.
 
 ## Features
 
 - **Every session in one list.** All Claude Code sessions on your Mac, with the ones waiting on you first. Yellow needs you, orange is working, blue is idle or done.
-- **Live progress.** What a session is doing right now ("Editing LoginScreen.kt"), its to-do progress as a ring around the screen, its branch, and Claude's last words.
+- **Live progress.** What a session is doing right now ("Editing LoginScreen.kt"), its to-do progress as a ring around the screen when the session keeps a to-do list, its branch, and Claude's last words.
 - **"So far" summary and suggested replies.** A short summary of the session and a few likely next prompts, generated on the Mac when you open a session.
 - **Approve or deny from your wrist.** Permission prompts buzz the watch and pop over any screen. If you don't answer in time, the normal terminal prompt takes over, so nothing gets stuck.
 - **Send prompts.** Speak (Deepgram speech to text, proxied through the Mac), tap a quick reply, or type. Prompts reach sessions running in tmux, in Terminal.app, as Claude Code background sessions, or headless through the Claude Agent SDK.
