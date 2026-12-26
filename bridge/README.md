@@ -1,0 +1,230 @@
+# claude-watch bridge (Mac side)
+
+The bridge runs on your Mac and lets the **Claude Watch** Wear OS app (Galaxy Watch7) follow and steer
+your Claude Code terminal sessions. It implements `../PROTOCOL.md` v1.
+
+What it does:
+
+- Tracks every Claude Code session on the Mac: status, what it is doing right now ("Running npm test"),
+  Claude's last message, its todo list, git branch and model. It gets this from Claude Code **hooks**
+  and by reading each session's **transcript** file as it grows.
+- Serves that to paired watches over an end-to-end encrypted WebSocket on your Wi‑Fi (or Tailscale).
+- Sends prompts from the watch into a session (typed into its tmux pane, or as a headless
+  resume through the Claude Agent SDK when the session is idle).
+- Shows **permission prompts** on the watch ("Run: rm -rf node_modules?") and passes your
+  Allow / Deny back to Claude Code. No answer in time → the normal terminal prompt appears.
+- Proxies speech-to-text to **Deepgram** so the API key stays on the Mac.
+
+## Requirements
+
+- macOS with **Node.js 20+** (`node -v`)
+- **Claude Code** installed (`claude`)
+- **tmux** (optional, recommended): `brew install tmux` — needed to type prompts into a live session
+- A **Deepgram API key** (optional) for voice prompts
+
+## Install
+
+```bash
+cd watch-app/bridge
+npm install        # installs deps and builds (dist/)
+npm link           # puts `claude-watch` on your PATH
+claude-watch --help
+```
+
+(`npm install -g .` from this folder also works.) `npm install` also pulls two optional packages:
+`@anthropic-ai/claude-agent-sdk` (headless prompt delivery; it is large because it bundles a Claude Code
+binary) and `bonjour-service` (mDNS on non-macOS systems; macOS uses its built-in `dns-sd`). If you
+don't want the SDK: `npm install --omit=optional` and run `claude-watch start --no-sdk`.
+
+## First run on the Mac
+
+```bash
+claude-watch install-hooks     # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
+claude-watch start             # leave this running in its own terminal (or a tmux window)
+claude-watch pair              # in another terminal; type the 8-digit code the watch shows
+claude-watch run               # start Claude Code inside tmux so the watch can type into it
+claude-watch status            # check everything
+```
+
+On the watch: open Claude Watch, pick your Mac from the list (found via mDNS), read the code
+it shows (`4821 7730`) and type it into the `claude-watch pair` prompt. If the Mac doesn't appear,
+type its address on the watch, e.g. `192.168.1.23:47821`.
+
+macOS will ask once whether `node` may accept incoming network connections — allow it, or the
+watch can't connect.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `claude-watch start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
+| `claude-watch pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
+| `claude-watch devices` | Lists paired watches (works with the bridge stopped too). |
+| `claude-watch unpair <deviceId>` | Forgets a watch and drops its connection. |
+| `claude-watch install-hooks [--yes] [--settings <file>] [--absolute]` | Adds hook entries that run `claude-watch hook <Event>`. Merges with your existing hooks, prints a diff, asks y/N, writes a timestamped backup next to the file. `--absolute` writes the full node + script path instead of relying on `PATH`. |
+| `claude-watch uninstall-hooks [--yes] [--settings <file>]` | Removes only the Claude Watch entries. |
+| `claude-watch hook <Event>` | Run by Claude Code. Reads the hook JSON on stdin, adds `$TMUX_PANE`, POSTs it to the bridge, exits 0 at once if the bridge is down. For `PermissionRequest` it waits for the watch's answer. |
+| `claude-watch run [claude args…]` | Starts `claude` in a new tmux session `cw-<project>-<id>` and attaches (inside tmux it switches to it). Detach with `Ctrl-b d`. |
+| `claude-watch status` | Bridge status, connected watches, known sessions and whether each can be steered (`tmux`, `sdk`, or view-only). |
+
+### Hooks that get installed
+
+`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `Notification`,
+`Stop`, `SessionEnd`. `PermissionRequest` is synchronous with `"timeout": 600` (the bridge itself answers
+after `--permission-timeout`, default 120 s). `SessionStart`/`SessionEnd` are synchronous with a 5 s timeout.
+The others use `"async": true` so they never slow Claude Code down. Only long-established event names are
+used, so older Claude Code versions don't reject the settings file. Note: `install-hooks` rewrites
+`settings.json` with 2‑space JSON formatting.
+
+Claude Code must find `claude-watch` on its `PATH` when it runs hooks (true for an `npm link` install
+in a normal terminal). If not, use `claude-watch install-hooks --absolute`.
+
+## How sessions are tracked
+
+- **Status**: `working` (prompt submitted / tools running), `needs_permission` (a permission request is
+  waiting, on the watch or in the terminal), `waiting_input` (Claude finished its turn), `idle`
+  (no activity for 30 min, or found on disk), `ended` (`SessionEnd`).
+- **Rich events** come from the session's `transcript_path` JSONL: your prompts, Claude's text,
+  each tool call ("Editing LoginScreen.kt") and its result, todo changes (`TodoWrite` and the newer
+  `TaskCreate`/`TaskUpdate` tools). The watch gets the last 50 on subscribe, then a live stream.
+- Sessions that were already running before the bridge started are found by scanning
+  `~/.claude/projects/*/*.jsonl` modified in the last 24 h; they start as `idle` with their history loaded.
+  Without hooks installed the bridge still follows transcripts and guesses status from them.
+- Ended sessions disappear after 2 h, idle ones after 24 h without activity.
+
+## Sending prompts from the watch
+
+1. **tmux** (preferred): if the session runs in tmux (`claude-watch run`, or any tmux pane — the hook
+   reports `$TMUX_PANE` and the tmux socket), the bridge runs
+   `tmux send-keys -t <pane> -l <text>` and then a separate `Enter`. Newlines become spaces. `session.interrupt`
+   sends `Escape`. Prompts are refused while a permission dialog is open in that session, because Enter could
+   answer the dialog.
+2. **sdk**: if the session is not in tmux and is `idle` or `ended`, the bridge resumes it headless with the
+   Claude Agent SDK (`query({ prompt, options: { resume: sessionId, cwd, canUseTool } })`). Its permission
+   prompts go to the watch (`permission.request`); no answer within the timeout → denied. The run's own hooks
+   are marked so they don't fight over status, and the `PermissionRequest` hook stays silent in SDK runs.
+3. Otherwise (a live session in a plain terminal window) the watch can view it but not type into it, and the
+   `ack` explains why.
+
+`ack.via` tells the watch which path was used.
+
+## Permissions from the watch
+
+When Claude Code is about to ask you for permission, the `PermissionRequest` hook asks the bridge. If a
+watch is connected, the watch vibrates and shows the request; your answer goes back as the hook's decision
+(`{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` or
+`"deny"` with a message). If no watch is connected the hook returns immediately with no decision, and if
+the watch doesn't answer in time (default 120 s) the hook returns no decision — either way Claude Code
+shows its normal terminal prompt. If the hook is cancelled because you answered in the terminal, the watch
+gets `permission.resolved` with `by: "terminal"` (allow/deny inferred from what the session does next).
+
+Lower the wait if you often sit at the terminal: `claude-watch start --permission-timeout 30`.
+
+## Security model, in plain words
+
+- **Pairing**: the watch shows a random 8‑digit code; you type it on the Mac. Both sides do an ECDH key
+  exchange (P‑256) and prove they know the code with HMACs, so someone sniffing the Wi‑Fi learns nothing, and
+  an attacker gets one guess per attempt, at most 3 per 5‑minute window, against 100 million codes. After
+  pairing, the watch gets a random 32‑byte device secret; later connections prove knowledge of it the same way.
+- **Every message** after the handshake is encrypted and authenticated (AES‑256‑GCM, separate keys per
+  direction, strict message counters so replayed or reordered frames close the connection). TLS isn't needed.
+- **Only paired watches** can see sessions or send prompts. Remove one with `claude-watch unpair`.
+- **The hook/CLI port** listens on `127.0.0.1` only, and every request must carry a random token the bridge
+  writes to `~/.claude-watch/control.token` (mode 0600, new on each start), so other users on the Mac and
+  web pages can't use it.
+- **State** (bridge id, paired devices and their secrets) lives in `~/.claude-watch/state.json`, mode 0600,
+  folder 0700. Secrets and pairing codes are never logged.
+- Repeated failed handshakes from one IP (5 in 10 min) block it for 10 min.
+- **What a paired watch can do**: anything you can do by typing into a Claude Code session, plus approving
+  its permission prompts. Treat the watch like an unlocked keyboard for your Mac's Claude sessions.
+
+## Deepgram (voice prompts)
+
+The key stays on the Mac. Store it in the Keychain:
+
+```bash
+security add-generic-password -s claude-watch-deepgram -a "$USER" -w 'YOUR_DEEPGRAM_KEY'
+```
+
+(or export `DEEPGRAM_API_KEY` before `claude-watch start`). Restart the bridge after adding it. Per
+`stt.start` the bridge opens `wss://api.deepgram.com/v1/listen?model=nova-3&encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true`
+(plus `language` if the watch sends one), forwards the watch's PCM chunks, and on `stt.stop` sends Deepgram's
+`{"type":"CloseStream"}`, then a final `stt.result` and `stt.end`.
+
+`stt.result.text` is always the **whole transcript so far** (finished segments + the current guess), so the
+watch can just replace what it shows. The last one has `isFinal: true` and is the text to send. Without a key,
+`stt.start` gets `ack ok:false` with instructions.
+
+## Tailscale
+
+Works unchanged: on the watch, type the Mac's Tailscale IP or MagicDNS name with port 47821
+(`100.x.y.z:47821`). Same protocol and encryption; mDNS discovery just won't show the Mac off your LAN.
+
+## Configuration (environment variables)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CLAUDE_WATCH_PORT` | 47821 | Watch WebSocket port |
+| `CLAUDE_WATCH_HOOK_PORT` | 47822 | Loopback port for hooks and the CLI (set it the same for the bridge and for Claude Code) |
+| `CLAUDE_WATCH_HOME` | `~/.claude-watch` | Bridge state folder |
+| `CLAUDE_CONFIG_DIR` | `~/.claude` | Claude Code config folder (same variable Claude Code uses) |
+| `CLAUDE_WATCH_PERMISSION_TIMEOUT` | 120 | Seconds to wait for the watch on a permission request |
+| `CLAUDE_WATCH_NAME` | Computer Name | Name shown on the watch |
+| `DEEPGRAM_API_KEY` | Keychain | Deepgram key |
+| `CLAUDE_WATCH_CLAUDE_BIN` | `claude` | Claude executable for `run` and for the SDK |
+| `CLAUDE_WATCH_DEBUG=1` / `CLAUDE_WATCH_QUIET=1` | | More / less logging |
+
+## Known limits
+
+- The transcript JSONL format is not a documented API; the parser is defensive, but a Claude Code update
+  could change what shows up in events (status from hooks keeps working).
+- Prompts can only be typed into sessions running in tmux. Sessions in a plain terminal window are view-only.
+  Once such a session's process has exited, the SDK path can resume it headless. While Claude Code still has
+  it open (it writes `~/.claude/sessions/<pid>.json` for every running session), the bridge refuses the SDK
+  path, because a second process on the same conversation would fork it.
+- After a bridge restart, live sessions are matched back to their tmux pane through that pid file and
+  `tmux list-panes` (default tmux server only), so they stay steerable without a new hook event.
+- The SDK path uses the Agent SDK's bundled Claude Code binary and your normal Claude Code login on the Mac;
+  set `CLAUDE_WATCH_CLAUDE_BIN` to use your installed `claude` instead.
+- Permission prompts: tested with Claude Code 2.1.353 — the terminal shows its own dialog at the same time as
+  the watch, so whichever you answer first wins. Answering in the terminal reaches the watch within ~2 s.
+- Whether `by: "terminal"` resolutions were allow or deny is inferred from what the session does next.
+- Todos: Claude Code 2.1.353 gives interactive and `-p` sessions no todo tool (no `TodoWrite`, no
+  `TaskCreate`/`TaskUpdate`); only background-agent sessions have the Task tools. Without them `todos` stays
+  empty and the watch hides the progress ring and the "4/7" count.
+- One watch can be pairing at a time. A pairing connection is held open (no reply to its `confirm`) until you
+  type the code, up to the 5‑minute window — the watch must not time out sooner.
+- `claude-watch start` runs in the foreground; to run it at login, wrap it in a launchd agent or a tmux window.
+- Tested in a Linux container with the fake watch; not yet tested on a real Mac + Galaxy Watch.
+
+## Development
+
+```bash
+npm install
+npm run build
+npm test                         # unit + integration + CLI end-to-end tests
+node dist/test/fake-watch.js pair 127.0.0.1:47821    # a fake watch: prints a code for `claude-watch pair`
+node dist/test/fake-watch.js watch 127.0.0.1:47821   # then lists sessions and prints live messages
+```
+
+`test/fake-watch.ts` is an independent implementation of the watch side of the protocol (own HKDF, own
+framing); the tests pair and authenticate it against the bridge, exercise sessions, prompts through a real tmux
+pane, permissions through the real hook command, the SDK path (with a stub SDK) and STT (with a fake Deepgram
+server).
+
+Source layout: `src/cli.ts` (commands), `bridge.ts` (servers, hooks, routing), `connection.ts` (handshake and
+encrypted frames), `crypto.ts`, `sessions.ts` + `transcript.ts` (session model and transcript mapping),
+`permissions.ts`, `tmux.ts`, `sdk.ts` (the only module touching the Agent SDK), `deepgram.ts`, `mdns.ts`,
+`hooksInstall.ts`, `hookClient.ts`, `state.ts`.
+
+## Docs used
+
+- Claude Code hooks reference: https://code.claude.com/docs/en/hooks (events, payloads, `PermissionRequest`
+  decision output, `async`, timeouts)
+- Agent SDK TypeScript reference: https://code.claude.com/docs/en/agent-sdk/typescript (`query`, `resume`,
+  `canUseTool`, `PermissionResult`, `env`)
+- Agent SDK permissions: https://code.claude.com/docs/en/agent-sdk/permissions
+- Agent SDK todo tracking: https://code.claude.com/docs/en/agent-sdk/todo-tracking (`TodoWrite`, `TaskCreate`,
+  `TaskUpdate`, `tool_use_result`)
+- Deepgram live streaming: https://developers.deepgram.com/reference/speech-to-text/listen-streaming and
+  https://developers.deepgram.com/docs/close-stream

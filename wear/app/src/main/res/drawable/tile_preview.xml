@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Static picture of the tile for the tile picker: three counts (working / needs you / done) and an Open pill. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="192dp" android:height="192dp" android:viewportWidth="192" android:viewportHeight="192">
+    <path android:fillColor="#000000" android:pathData="M96,0a96,96 0,1 1,0 192a96,96 0,1 1,0 -192z" />
+    <path android:fillColor="#E89A7E" android:pathData="M66,46h60v6h-60z" />
+    <path android:fillColor="#D97757" android:pathData="M42,70h24v28h-24z" />
+    <path android:fillColor="#FFD166" android:pathData="M84,70h24v28h-24z" />
+    <path android:fillColor="#7AB8FF" android:pathData="M126,70h24v28h-24z" />
+    <path android:fillColor="#B8B0A8" android:pathData="M40,104h28v4h-28zM82,104h28v4h-28zM124,104h28v4h-28z" />
+    <path android:fillColor="#D6CFC8" android:pathData="M52,120h88v5h-88z" />
+    <path android:fillColor="#D97757" android:pathData="M78,136h36a11,11 0,0 1,0 22h-36a11,11 0,0 1,0 -22z" />
+</vector>

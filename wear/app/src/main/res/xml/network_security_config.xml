@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The only network peer is the Claude Watch bridge on the owner's Mac, reached over plain ws://.
+  Confidentiality and integrity come from the app-layer encryption in PROTOCOL.md (ECDH + AES-GCM),
+  not from TLS.
+
+  Network security config can only match host NAMES, not IP ranges, and the Mac is usually reached
+  by IP (192.168.x.x from mDNS, 100.x.y.z for Tailscale). So cleartext is permitted at the base, and
+  the app itself refuses any host outside loopback / private LAN / link-local / Tailscale ranges
+  before opening a socket (protocol/HostPolicy.kt). The app makes no other HTTP requests.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

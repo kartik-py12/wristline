@@ -1,0 +1,313 @@
+/**
+ * One watch WebSocket connection: handshake (PROTOCOL.md section 2) then encrypted frames (section 3).
+ */
+import crypto from "node:crypto";
+import type WebSocket from "ws";
+import {
+  b64,
+  deriveKeys,
+  DIR_B2W,
+  DIR_W2B,
+  EphemeralKey,
+  FrameOpener,
+  FrameSealer,
+  fromB64,
+  hmac,
+  NONCE_LEN,
+  PUB_LEN,
+  safeEqual,
+  transcriptHash,
+} from "./crypto.js";
+import { KEEPALIVE_SILENCE_MS, PROTOCOL_VERSION } from "./config.js";
+import { log } from "./log.js";
+import type { PairedDevice } from "./state.js";
+
+export interface ConnectionHost {
+  bridgeId: string;
+  name: string;
+  findDevice(deviceId: string): PairedDevice | undefined;
+  pairingOpen(): boolean;
+  /** Claim the single pairing slot. False if busy. */
+  claimPairSlot(conn: WatchConnection): boolean;
+  releasePairSlot(conn: WatchConnection): void;
+  /** Called after a successful pairing to persist the device. */
+  registerDevice(dev: PairedDevice): void;
+  touchDevice(deviceId: string): void;
+  handshakeFailed(ip: string): void;
+  authenticated(conn: WatchConnection): void;
+  message(conn: WatchConnection, msg: Record<string, any>): void;
+  closed(conn: WatchConnection): void;
+}
+
+type Phase = "hello" | "confirm" | "pairwait" | "open" | "closed";
+
+export type PairResult = "ok" | "bad_code" | "no_confirm" | "gone";
+
+const HANDSHAKE_TIMEOUT_MS = 15_000;
+const MAX_HELLO_BYTES = 4096;
+
+export class WatchConnection {
+  phase: Phase = "hello";
+  mode: "pair" | "auth" | null = null;
+  deviceId: string | null = null;
+  deviceName = "watch";
+  readonly subs = new Set<string>();
+  readonly connectedAt = Date.now();
+  private lastRecv = Date.now();
+  private sealer: FrameSealer | null = null;
+  private opener: FrameOpener | null = null;
+  private Z: Buffer | null = null;
+  private T: Buffer | null = null;
+  private device: PairedDevice | null = null;
+  private watchMac: Buffer | null = null;
+  private confirmWaiters: Array<() => void> = [];
+  private hsTimer: NodeJS.Timeout | null;
+  private aliveTimer: NodeJS.Timeout | null = null;
+
+  constructor(private ws: WebSocket, readonly ip: string, private host: ConnectionHost) {
+    this.hsTimer = setTimeout(() => {
+      if (this.phase === "hello" || this.phase === "confirm") {
+        this.host.handshakeFailed(this.ip);
+        this.fail("timeout", "Handshake timed out");
+      }
+    }, HANDSHAKE_TIMEOUT_MS);
+    this.hsTimer.unref?.();
+    ws.on("message", (data, isBinary) => this.onData(data as Buffer, isBinary));
+    ws.on("close", () => this.onClose());
+    ws.on("error", (e) => log.debug("ws error", e.message));
+  }
+
+  get isOpen(): boolean {
+    return this.phase === "open";
+  }
+
+  /** Send an encrypted message (no-op unless open). */
+  send(msg: Record<string, unknown>): void {
+    if (this.phase !== "open" || !this.sealer) return;
+    const frame = this.sealer.seal(Buffer.from(JSON.stringify(msg), "utf8"));
+    try {
+      this.ws.send(frame, { binary: true });
+    } catch {
+      /* closed */
+    }
+  }
+
+  close(code = 1000, reason = ""): void {
+    try {
+      this.ws.close(code, reason.slice(0, 120));
+    } catch {
+      /* ignore */
+    }
+    setTimeout(() => {
+      try {
+        this.ws.terminate();
+      } catch {
+        /* ignore */
+      }
+    }, 2000).unref?.();
+    this.onClose();
+  }
+
+  private sendPlain(msg: Record<string, unknown>): void {
+    try {
+      this.ws.send(JSON.stringify(msg));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private fail(code: string, message: string): void {
+    this.sendPlain({ t: "error", code, message });
+    this.close(1008, code);
+  }
+
+  private onData(data: Buffer, isBinary: boolean): void {
+    if (this.phase === "closed") return;
+    this.lastRecv = Date.now();
+    if (this.phase === "open") {
+      if (!isBinary) return this.close(1003, "expected binary");
+      let pt: Buffer;
+      try {
+        pt = this.opener!.open(data);
+      } catch (e) {
+        log.warn(`closing ${this.label()}: ${(e as Error).message}`);
+        return this.close(1008, "bad frame");
+      }
+      let msg: any;
+      try {
+        msg = JSON.parse(pt.toString("utf8"));
+      } catch {
+        return this.close(1007, "bad json");
+      }
+      if (!msg || typeof msg !== "object" || typeof msg.t !== "string") return this.close(1007, "bad message");
+      try {
+        this.host.message(this, msg);
+      } catch (e) {
+        log.error("message handler failed:", (e as Error).message);
+      }
+      return;
+    }
+    // Handshake: plaintext JSON text frames only.
+    if (isBinary || data.length > MAX_HELLO_BYTES) {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_hello", "Expected a JSON text frame");
+    }
+    let msg: any;
+    try {
+      msg = JSON.parse(data.toString("utf8"));
+    } catch {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_hello", "Malformed JSON");
+    }
+    if (this.phase === "hello" && msg?.t === "hello") return this.onHello(msg);
+    if ((this.phase === "confirm" || this.phase === "pairwait") && msg?.t === "confirm") return this.onConfirm(msg);
+    this.host.handshakeFailed(this.ip);
+    this.fail("bad_hello", "Unexpected handshake message");
+  }
+
+  private onHello(msg: any): void {
+    const watchPub = fromB64(msg.pub, PUB_LEN);
+    const watchNonce = fromB64(msg.nonce, NONCE_LEN);
+    if (msg.v !== PROTOCOL_VERSION) return this.fail("bad_version", `Bridge speaks protocol v${PROTOCOL_VERSION}`);
+    if ((msg.mode !== "pair" && msg.mode !== "auth") || !watchPub || !watchNonce || watchPub[0] !== 0x04) {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_hello", "Malformed hello");
+    }
+    this.mode = msg.mode;
+    if (typeof msg.deviceName === "string") this.deviceName = msg.deviceName.replace(/[\u0000-\u001f]/g, "").slice(0, 60) || "watch";
+
+    if (msg.mode === "auth") {
+      const dev = typeof msg.deviceId === "string" ? this.host.findDevice(msg.deviceId) : undefined;
+      if (!dev) {
+        this.host.handshakeFailed(this.ip);
+        return this.fail("bad_device", "This watch is not paired with this Mac. Pair again with `claude-watch pair`.");
+      }
+      this.device = dev;
+    } else {
+      if (!this.host.pairingOpen()) return this.fail("not_pairing", "Run `claude-watch pair` on the Mac first.");
+      if (!this.host.claimPairSlot(this)) return this.fail("not_pairing", "Another watch is pairing right now. Try again shortly.");
+    }
+
+    const eph = new EphemeralKey();
+    const bridgeNonce = crypto.randomBytes(NONCE_LEN);
+    try {
+      this.Z = eph.shared(watchPub);
+    } catch {
+      this.host.handshakeFailed(this.ip);
+      if (this.mode === "pair") this.host.releasePairSlot(this);
+      return this.fail("bad_hello", "Invalid public key");
+    }
+    this.T = transcriptHash(watchPub, eph.pub, watchNonce, bridgeNonce);
+    this.sendPlain({ t: "hello", v: PROTOCOL_VERSION, bridgeId: this.host.bridgeId, name: this.host.name, pub: b64(eph.pub), nonce: b64(bridgeNonce) });
+
+    if (this.mode === "pair") {
+      // Held until the user types the code on the Mac; the pairing window bounds the wait.
+      this.phase = "pairwait";
+      if (this.hsTimer) clearTimeout(this.hsTimer);
+      this.hsTimer = null;
+    } else {
+      this.phase = "confirm";
+    }
+  }
+
+  private onConfirm(msg: any): void {
+    const mac = fromB64(msg.mac, 32);
+    if (!mac) {
+      this.host.handshakeFailed(this.ip);
+      return this.fail(this.mode === "pair" ? "bad_code" : "bad_device", "Malformed confirm");
+    }
+    if (this.mode === "pair") {
+      if (this.watchMac) return this.fail("bad_hello", "Duplicate confirm");
+      this.watchMac = mac;
+      for (const w of this.confirmWaiters.splice(0)) w();
+      return;
+    }
+    // auth
+    const secret = fromB64(this.device!.deviceSecret, 32);
+    if (!secret) return this.fail("bad_device", "Corrupt device record");
+    const keys = deriveKeys(this.Z!, this.T!, secret);
+    if (!safeEqual(hmac(keys.c_w, keys.T), mac)) {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_device", "Device authentication failed. Pair again with `claude-watch pair`.");
+    }
+    this.sendPlain({ t: "confirm", mac: b64(hmac(keys.c_b, keys.T)) });
+    this.openChannel(keys.k_w2b, keys.k_b2w);
+    this.deviceId = this.device!.deviceId;
+    this.deviceName = this.device!.deviceName || this.deviceName;
+    this.host.touchDevice(this.deviceId);
+    this.host.authenticated(this);
+  }
+
+  /** Called by the pairing flow with the code the user typed in the terminal. Never logs the code. */
+  async tryPairingCode(code: string): Promise<PairResult> {
+    if (this.phase !== "pairwait") return "gone";
+    if (!this.watchMac) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, 10_000);
+        this.confirmWaiters.push(() => {
+          clearTimeout(t);
+          resolve();
+        });
+      });
+      if (this.phase !== "pairwait") return "gone";
+      if (!this.watchMac) return "no_confirm";
+    }
+    const keys = deriveKeys(this.Z!, this.T!, Buffer.from(code, "ascii"));
+    if (!safeEqual(hmac(keys.c_w, keys.T), this.watchMac)) {
+      this.fail("bad_code", "The code typed on the Mac did not match.");
+      return "bad_code";
+    }
+    this.sendPlain({ t: "confirm", mac: b64(hmac(keys.c_b, keys.T)) });
+    this.openChannel(keys.k_w2b, keys.k_b2w);
+    const dev: PairedDevice = {
+      deviceId: crypto.randomUUID(),
+      deviceName: this.deviceName,
+      deviceSecret: b64(crypto.randomBytes(32)),
+      pairedAt: Date.now(),
+      lastSeenAt: Date.now(),
+    };
+    this.host.registerDevice(dev);
+    this.deviceId = dev.deviceId;
+    this.send({ t: "paired", deviceId: dev.deviceId, deviceSecret: dev.deviceSecret, bridgeId: this.host.bridgeId, name: this.host.name });
+    this.host.releasePairSlot(this);
+    this.host.authenticated(this);
+    return "ok";
+  }
+
+  /** Pairing window closed while this connection was waiting. */
+  pairWindowClosed(): void {
+    if (this.phase === "pairwait") this.fail("not_pairing", "The pairing window on the Mac closed.");
+  }
+
+  private openChannel(kW2b: Buffer, kB2w: Buffer): void {
+    this.opener = new FrameOpener(kW2b, DIR_W2B);
+    this.sealer = new FrameSealer(kB2w, DIR_B2W);
+    this.Z = null;
+    this.phase = "open";
+    if (this.hsTimer) clearTimeout(this.hsTimer);
+    this.hsTimer = null;
+    this.lastRecv = Date.now();
+    this.aliveTimer = setInterval(() => {
+      if (Date.now() - this.lastRecv > KEEPALIVE_SILENCE_MS) {
+        log.info(`${this.label()} silent for 60 s; closing`);
+        this.close(1001, "keepalive timeout");
+      }
+    }, 5_000);
+    this.aliveTimer.unref?.();
+  }
+
+  label(): string {
+    return `${this.deviceName} (${this.ip})`;
+  }
+
+  private onClose(): void {
+    if (this.phase === "closed") return;
+    const wasPairing = this.phase === "pairwait" || this.phase === "hello";
+    this.phase = "closed";
+    if (this.hsTimer) clearTimeout(this.hsTimer);
+    if (this.aliveTimer) clearInterval(this.aliveTimer);
+    for (const w of this.confirmWaiters.splice(0)) w();
+    if (wasPairing) this.host.releasePairSlot(this);
+    this.host.closed(this);
+  }
+}
