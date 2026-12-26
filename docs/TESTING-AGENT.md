@@ -10,8 +10,7 @@ Linux cloud container with fakes, so expect real bugs. That is the point of this
 ## Ground rules
 
 - Work in a fresh clone of `kartik-py12/claude-watch` (personal GitHub, private), branch
-  `claude/watch-app-v1` (PR 1). Never push to `main`. Never push anything to the owner's Kratya
-  (company) GitHub account.
+  `claude/watch-app-v1` (PR 1). Never push to `main`.
 - If you fix something, commit it on a NEW branch made from `claude/watch-app-v1`, open it as a
   PR stacked on PR 1 (base = `claude/watch-app-v1`) and label it `v1-fixes`. Keep each fix small
   and say what you saw before and after.
