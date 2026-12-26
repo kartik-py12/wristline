@@ -4,6 +4,13 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Several Claude accounts: each account lives in its own Claude Code config folder, so logins stay in Claude Code's own storage. `claude-watch accounts add`, `login`, `use`, `rename`, `remove`, and `shell-init` so plain `claude` starts on the active account.
+- Switch accounts from the watch or the CLI. Running sessions keep their account; new sessions start on the active one. Idle or limit-stopped sessions can be moved to the new account and resumed with the same conversation.
+- Usage for every account: 5-hour and weekly use from Claude Code's status line (`claude-watch install-statusline`, which keeps your own status line), shown as two rings on the watch's Accounts screen.
+- Usage alerts on the watch at 80%, 95% and at the limit, with the account that has the most room left.
+
 ## [0.1.0] - 2026-12-26
 
 First public version.

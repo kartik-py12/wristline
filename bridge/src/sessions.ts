@@ -27,6 +27,10 @@ export interface Session {
   model: string | null;
   /** A Claude Code process still has this session open (so idle means "paused", not "done"). */
   open: boolean;
+  /** Id of the Claude account it runs on (accounts.ts), null until a hook says. */
+  account: string | null;
+  /** The last turn was stopped by a usage limit. */
+  limited: boolean;
 }
 
 export type EventKind =
@@ -123,6 +127,8 @@ export class SessionStore extends EventEmitter {
         controllable: { tmux: false, sdk: false, terminal: false, agent: false },
         model: null,
         open: false,
+        account: null,
+        limited: false,
       },
       events: [],
       transcriptPath: null,

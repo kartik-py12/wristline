@@ -11,7 +11,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
 
-data class AckResult(val ok: Boolean, val via: String? = null, val error: String? = null, val sessionId: String? = null)
+data class AckResult(
+    val ok: Boolean,
+    val via: String? = null,
+    val error: String? = null,
+    val sessionId: String? = null,
+    val moved: List<MoveResult> = emptyList(),
+)
 
 /**
  * Glue between [WatchClient] and [SessionStore]: feeds every message into the store, refreshes
@@ -45,6 +51,7 @@ class WatchCore(
 
     private suspend fun onConnected() {
         refresh()
+        refreshAccounts()
         subscriptions.forEach { id -> runCatching { client.request { Out.subscribe(it, id) } } }
     }
 
@@ -94,6 +101,17 @@ class WatchCore(
         (client.request { Out.projectsList(it) } as? Inbound.Projects)?.projects.orEmpty()
     }.getOrDefault(emptyList())
 
+    /** Claude accounts and their usage. Older bridges don't know the message: the list stays empty. */
+    suspend fun refreshAccounts(): Boolean = runCatching {
+        val r = client.request { Out.accountsList(it) }
+        if (r is Inbound.Accounts) store.apply(r)
+        r is Inbound.Accounts
+    }.getOrDefault(false)
+
+    /** New sessions start on [accountId]; [move] lists idle sessions to resume there. */
+    suspend fun switchAccount(accountId: String, move: List<String> = emptyList()): AckResult =
+        ack { Out.accountSwitch(it, accountId, move) }
+
     /** Start a Claude Code background session in [cwd] with a first prompt. */
     suspend fun createSession(cwd: String, prompt: String): AckResult = ack { Out.sessionCreate(it, cwd, prompt) }
 
@@ -113,7 +131,7 @@ class WatchCore(
 
     private suspend fun ack(build: (String) -> kotlinx.serialization.json.JsonObject): AckResult = try {
         when (val r = client.request(build)) {
-            is Inbound.Ack -> AckResult(r.ok, r.via, r.error, r.sessionId)
+            is Inbound.Ack -> AckResult(r.ok, r.via, r.error, r.sessionId, r.moved)
             is Inbound.Error -> AckResult(false, error = r.message.ifBlank { r.code })
             else -> AckResult(false, error = "unexpected reply")
         }

@@ -27,6 +27,9 @@ class Haptics(context: Context) {
     /** One soft long tap: a session finished. */
     fun done() = play(longArrayOf(0, 260), intArrayOf(0, 140))
 
+    /** Three quick light taps: an account is running low on usage. */
+    fun usageAlert() = play(longArrayOf(0, 70, 80, 70, 80, 70), intArrayOf(0, 160, 0, 160, 0, 160))
+
     fun tick() {
         if (!enabled) return
         vibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))

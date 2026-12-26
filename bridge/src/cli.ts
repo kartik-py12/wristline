@@ -12,6 +12,9 @@ import { editHooks } from "./hooksInstall.js";
 import { log } from "./log.js";
 import { loadState, saveState } from "./state.js";
 import { runInTmux } from "./tmux.js";
+import { spawn } from "node:child_process";
+import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
+import { editStatusline, runStatusline } from "./statusline.js";
 
 const HELP = `claude-watch — follow and steer Claude Code sessions from your watch
 
@@ -26,6 +29,20 @@ Usage:
   claude-watch hook <Event>       (run by Claude Code) forward a hook event to the bridge
   claude-watch run [claude args]  Start claude in a new tmux session so the watch can type into it
   claude-watch status             Bridge status, connected watches, known sessions
+
+Accounts (each Claude account lives in its own Claude Code config folder):
+  claude-watch accounts                     List accounts with their 5-hour and weekly use
+  claude-watch accounts add <name> [--dir <folder>]
+                                            Add an account folder (shares settings and session history)
+  claude-watch accounts login <name>        Log in to Claude in that account's folder
+  claude-watch accounts use <name>          New sessions start on this account (running ones keep going)
+  claude-watch accounts rename <name> <new name>
+  claude-watch accounts remove <name>       Forget an account (its folder and login stay)
+  claude-watch accounts dir                 Print the active account's folder (empty for the main one)
+  claude-watch shell-init                   Shell function so plain \`claude\` uses the active account:
+                                              echo 'eval "$(claude-watch shell-init)"' >> ~/.zshrc
+  claude-watch install-statusline [--yes]   Report usage from every session (keeps your own status line)
+  claude-watch uninstall-statusline [--yes]
 `;
 
 function flag(args: string[], name: string): boolean {
@@ -194,6 +211,8 @@ async function cmdStatus(): Promise<number> {
   console.log(`Bridge ${s.bridgeId} "${s.name}"  up ${s.uptimeS}s  watches :${s.wsPort}/v1  hooks 127.0.0.1:${s.hookPort}`);
   console.log(`SDK delivery: ${s.sdk ? "available" : "off"}   Deepgram key: ${s.deepgramKey ? "found" : "missing"}   pairing: ${s.pairing.open ? "OPEN" : "closed"}`);
   if (!s.deepgramKey) console.log(`  Add a Deepgram key for voice prompts:  security add-generic-password -s claude-watch-deepgram -a "$USER" -w <key>`);
+  const active = (s.accounts?.accounts ?? []).find((a: any) => a.active);
+  if (active) console.log(`Active account: ${active.label}   (claude-watch accounts)`);
   console.log(`\nConnected watches (${s.watches.length}):`);
   for (const w of s.watches) console.log(`  ${w.deviceName}  ${w.ip}  since ${ago(w.connectedAt)}`);
   console.log(`\nSessions (${s.sessions.length}):`);
@@ -203,6 +222,141 @@ async function cmdStatus(): Promise<number> {
   }
   if (s.pendingPermissions) console.log(`\nPending permission requests: ${s.pendingPermissions}`);
   return 0;
+}
+
+function pct(w: UsageWindow | null): string {
+  return w ? `${Math.round(w.pct)}%`.padStart(4) : "   -";
+}
+
+function clock(ms: number | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  const sameDay = d.toDateString() === new Date().toDateString();
+  const t = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  return sameDay ? t : `${d.toLocaleDateString([], { weekday: "short" })} ${t}`;
+}
+
+/** Tell a running bridge the accounts file changed (it also notices within 2 s). */
+async function pokeBridge(): Promise<void> {
+  await request("POST", "/control/accounts/changed", {}, { timeoutMs: 1500 }).catch(() => undefined);
+}
+
+async function cmdAccounts(args: string[]): Promise<number> {
+  const store = new AccountStore();
+  const [sub, ...rest] = args;
+  const need = (key: string | undefined) => {
+    const a = key ? store.find(key) : undefined;
+    if (!a) {
+      console.error(key ? `No account called "${key}". See: claude-watch accounts` : "Name the account. See: claude-watch accounts");
+      return null;
+    }
+    return a;
+  };
+  switch (sub) {
+    case undefined:
+    case "list": {
+      let view: AccountView[];
+      try {
+        view = (await request("GET", "/control/accounts", undefined, { timeoutMs: 2000 })).accounts;
+      } catch {
+        view = store.view();
+      }
+      console.log("   Account          5h    week  Resets              Sessions  Login");
+      for (const v of view) {
+        const resets = v.limited ? `at limit, back ${clock(v.limitedUntil)}` : clock(v.fiveHour?.resetsAt ?? null);
+        console.log(
+          `${v.active ? "*" : " "}  ${v.label.padEnd(15).slice(0, 15)} ${pct(v.fiveHour)}  ${pct(v.sevenDay)}  ${resets.padEnd(20).slice(0, 20)} ${String(v.sessions).padStart(5)}     ${v.loggedIn ? v.email ?? "yes" : "not logged in"}`,
+        );
+      }
+      if (!view.some((v) => v.updatedAt)) console.log("\nNo usage yet: run `claude-watch install-statusline`, then use Claude Code on each account.");
+      return 0;
+    }
+    case "add": {
+      const dir = option(rest, "--dir");
+      const label = rest.join(" ").trim();
+      if (!label) {
+        console.error("Usage: claude-watch accounts add <name> [--dir <folder>]");
+        return 1;
+      }
+      try {
+        const r = store.add(label, dir);
+        console.log(`Added "${r.account.label}" in ${r.account.configDir}`);
+        if (r.linked.length) console.log(`Shared with your main account: ${r.linked.join(", ")}`);
+        if (r.skipped.length)
+          console.log(`Already in that folder, left as is: ${r.skipped.join(", ")}${r.skipped.includes("projects") ? "\n  (sessions in it can't move to other accounts until its projects folder is shared)" : ""}`);
+        console.log(`\nNext, log in to Claude there:  claude-watch accounts login "${r.account.label}"`);
+        await pokeBridge();
+        return 0;
+      } catch (e) {
+        console.error((e as Error).message);
+        return 1;
+      }
+    }
+    case "login": {
+      const a = need(rest.join(" "));
+      if (!a) return 1;
+      console.log(`Logging in to Claude for "${a.label}" (${store.homeOf(a)}). Use the Claude account you want here.`);
+      const bin = process.env.CLAUDE_WATCH_CLAUDE_BIN || "claude";
+      return await new Promise<number>((resolve) => {
+        const child = spawn(bin, ["auth", "login"], { stdio: "inherit", env: store.envFor(a) });
+        child.on("exit", async (code) => {
+          await pokeBridge();
+          resolve(code ?? 0);
+        });
+        child.on("error", (e) => {
+          console.error(`Could not run ${bin}: ${e.message}`);
+          resolve(1);
+        });
+      });
+    }
+    case "use": {
+      const a = need(rest.join(" "));
+      if (!a) return 1;
+      try {
+        await request("POST", "/control/accounts/switch", { accountId: a.id }, { timeoutMs: 5000 });
+      } catch (e) {
+        if (!(e instanceof BridgeDown)) throw e;
+        store.setActive(a.id);
+      }
+      console.log(`New sessions now start on "${a.label}". Running sessions keep their account.`);
+      return 0;
+    }
+    case "rename": {
+      const [key, ...name] = rest;
+      const a = need(key);
+      if (!a) return 1;
+      try {
+        store.rename(a.id, name.join(" "));
+      } catch (e) {
+        console.error((e as Error).message);
+        return 1;
+      }
+      console.log(`Renamed to "${name.join(" ").trim()}".`);
+      await pokeBridge();
+      return 0;
+    }
+    case "remove": {
+      const a = need(rest.join(" "));
+      if (!a) return 1;
+      try {
+        store.remove(a.id);
+      } catch (e) {
+        console.error((e as Error).message);
+        return 1;
+      }
+      console.log(`Forgot "${a.label}". Its folder (${a.configDir}) and login are untouched.`);
+      await pokeBridge();
+      return 0;
+    }
+    case "dir": {
+      const a = store.active;
+      if (a.id !== MAIN_ID && a.configDir) console.log(a.configDir);
+      return 0;
+    }
+    default:
+      console.error(`Unknown accounts command: ${sub}\n\n${HELP}`);
+      return 1;
+  }
 }
 
 async function main(): Promise<number> {
@@ -232,6 +386,22 @@ async function main(): Promise<number> {
       return runInTmux(args);
     case "status":
       return cmdStatus();
+    case "accounts":
+      return cmdAccounts(args);
+    case "shell-init":
+      process.stdout.write(shellInit());
+      return 0;
+    case "statusline":
+      await runStatusline();
+      return 0;
+    case "install-statusline":
+    case "uninstall-statusline": {
+      const yes = flag(args, "--yes") || flag(args, "-y");
+      const absolute = flag(args, "--absolute");
+      const settingsPath = option(args, "--settings");
+      const base = absolute ? `CLAUDE_WATCH_HOOK=1 "${process.execPath}" "${fs.realpathSync(process.argv[1])}"` : "claude-watch";
+      return editStatusline(cmd === "install-statusline" ? "install" : "uninstall", { yes, settingsPath, base });
+    }
     case undefined:
     case "help":
     case "-h":
@@ -247,8 +417,8 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (e) => {
-    // The hook command must never fail Claude Code.
-    if (process.argv[2] === "hook") process.exit(0);
+    // The hook and status line commands must never fail Claude Code.
+    if (process.argv[2] === "hook" || process.argv[2] === "statusline") process.exit(0);
     console.error((e as Error).message);
     process.exit(1);
   },

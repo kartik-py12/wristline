@@ -165,9 +165,16 @@ export async function editHooks(mode: "install" | "uninstall", o: EditOptions = 
     mode0 = fs.statSync(file).mode & 0o777;
     console.log(`Backup saved to ${backup}`);
   }
-  const tmp = `${file}.claude-watch-tmp`;
+  // settings.json may be a link shared by several account folders: write to what it points at.
+  let target = file;
+  try {
+    target = fs.realpathSync(file);
+  } catch {
+    /* new file */
+  }
+  const tmp = `${target}.claude-watch-tmp`;
   fs.writeFileSync(tmp, after, { mode: mode0 });
-  fs.renameSync(tmp, file);
+  fs.renameSync(tmp, target);
   console.log(mode === "install" ? "Hooks installed. New Claude Code sessions will report to the bridge." : "Hooks removed.");
   return 0;
 }

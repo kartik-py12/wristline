@@ -54,6 +54,10 @@ data class Session(
     val model: String? = null,
     /** A Claude Code process still has the session open: idle means paused, not done. */
     val open: Boolean = false,
+    /** Id of the Claude account it runs on, if the bridge knows. */
+    val account: String? = null,
+    /** The last turn was stopped by a usage limit. */
+    val limited: Boolean = false,
 ) {
     val state: SessionStatus get() = SessionStatus.fromWire(status)
     val displayName: String get() = name.ifBlank { cwd.substringAfterLast('/').ifBlank { id.take(8) } }
@@ -73,6 +77,52 @@ enum class SessionStatus(val wire: String, val rank: Int) {
     companion object {
         fun fromWire(s: String): SessionStatus = entries.firstOrNull { it.wire == s } ?: IDLE
     }
+}
+
+/** One usage window: percent used (0-100) and when it resets (epoch ms, Mac clock). */
+@Serializable
+data class UsageWindow(val pct: Double = 0.0, val resetsAt: Long? = null)
+
+/** A Claude account on the Mac (its own Claude Code config folder) with its latest usage reading. */
+@Serializable
+data class Account(
+    val id: String,
+    val label: String = "",
+    val email: String? = null,
+    val active: Boolean = false,
+    val loggedIn: Boolean = true,
+    val fiveHour: UsageWindow? = null,
+    val sevenDay: UsageWindow? = null,
+    /** When the last reading came in (epoch ms), null if never. */
+    val updatedAt: Long? = null,
+    val limited: Boolean = false,
+    val limitedUntil: Long? = null,
+    /** Open sessions running on it. */
+    val sessions: Int = 0,
+) {
+    val displayName: String get() = label.ifBlank { id }
+
+    /** The fuller of the two windows, 0-100, or null before the first reading. */
+    val load: Double?
+        get() = if (limited) 100.0 else listOfNotNull(fiveHour?.pct, sevenDay?.pct).maxOrNull()
+}
+
+/** What happened to one session the switch tried to move. */
+@Serializable
+data class MoveResult(val sessionId: String = "", val ok: Boolean = false, val error: String? = null)
+
+/** An account crossed 80, 95 or 100% of a window. */
+data class UsageAlert(
+    val accountId: String,
+    val label: String,
+    val window: String, // five_hour | seven_day
+    val level: Int,
+    val pct: Double,
+    val resetsAt: Long?,
+    val suggestId: String?,
+    val suggestLabel: String?,
+) {
+    val windowName: String get() = if (window == "seven_day") "weekly" else "5-hour"
 }
 
 @Serializable
@@ -111,7 +161,17 @@ sealed interface Inbound {
     data class SessionRemoved(val sessionId: String) : Inbound
     data class Permission(val request: PermissionRequest) : Inbound
     data class PermissionResolved(val requestId: String, val decision: String, val by: String) : Inbound
-    data class Ack(val id: String?, val ok: Boolean, val via: String?, val error: String?, val sessionId: String? = null) : Inbound { override val replyTo get() = id }
+    data class Ack(
+        val id: String?,
+        val ok: Boolean,
+        val via: String?,
+        val error: String?,
+        val sessionId: String? = null,
+        val moved: List<MoveResult> = emptyList(),
+    ) : Inbound { override val replyTo get() = id }
+    data class Accounts(val id: String?, val accounts: List<Account>, val activeId: String?) : Inbound { override val replyTo get() = id }
+    data class AccountsUpdated(val accounts: List<Account>, val activeId: String?) : Inbound
+    data class AccountAlertMsg(val alert: UsageAlert) : Inbound
     data class Projects(val id: String?, val projects: List<Project>) : Inbound { override val replyTo get() = id }
     data class Insight(val id: String?, val sessionId: String, val summary: String, val replies: List<String>, val pending: Boolean, val failed: Boolean) : Inbound {
         override val replyTo get() = id
@@ -168,7 +228,21 @@ object Wire {
                     ),
                 )
                 "permission.resolved" -> Inbound.PermissionResolved(o.reqStr("requestId"), o.str("decision") ?: "", o.str("by") ?: "")
-                "ack" -> Inbound.Ack(o.str("id"), o.bool("ok") ?: false, o.str("via"), o.str("error"), o.str("sessionId"))
+                "ack" -> Inbound.Ack(o.str("id"), o.bool("ok") ?: false, o.str("via"), o.str("error"), o.str("sessionId"), decodeList(o["moved"]))
+                "accounts" -> Inbound.Accounts(o.str("id"), decodeList(o["accounts"]), o.str("activeId"))
+                "accounts.updated" -> Inbound.AccountsUpdated(decodeList(o["accounts"]), o.str("activeId"))
+                "account.alert" -> Inbound.AccountAlertMsg(
+                    UsageAlert(
+                        accountId = o.reqStr("accountId"),
+                        label = o.str("label") ?: "",
+                        window = o.str("window") ?: "five_hour",
+                        level = o.int("level") ?: 0,
+                        pct = (o["pct"] as? JsonPrimitive)?.doubleOrNull ?: 0.0,
+                        resetsAt = parseEpochMs(o["resetsAt"]),
+                        suggestId = (o["suggest"] as? JsonObject)?.str("id"),
+                        suggestLabel = (o["suggest"] as? JsonObject)?.str("label"),
+                    ),
+                )
                 "projects" -> Inbound.Projects(o.str("id"), decodeList(o["projects"]))
                 "session.insight" -> Inbound.Insight(
                     o.str("id"),
@@ -223,6 +297,12 @@ object Out {
     fun unsubscribe(sessionId: String) = msg("session.unsubscribe") { put("sessionId", sessionId) }
     fun insight(id: String, sessionId: String) = msg("session.insight") { put("id", id); put("sessionId", sessionId) }
     fun projectsList(id: String) = msg("projects.list") { put("id", id) }
+    fun accountsList(id: String) = msg("accounts.list") { put("id", id) }
+    fun accountSwitch(id: String, accountId: String, move: List<String> = emptyList()) = msg("account.switch") {
+        put("id", id)
+        put("accountId", accountId)
+        if (move.isNotEmpty()) put("move", kotlinx.serialization.json.JsonArray(move.map { JsonPrimitive(it) }))
+    }
     fun sessionCreate(id: String, cwd: String, prompt: String) = msg("session.create") { put("id", id); put("cwd", cwd); put("prompt", prompt) }
     fun history(id: String, sessionId: String, before: Long?, limit: Int = 40) = msg("session.history") {
         put("id", id)

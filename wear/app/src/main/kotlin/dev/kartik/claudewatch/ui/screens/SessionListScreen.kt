@@ -48,7 +48,14 @@ private const val PAGE = 10
  * different session than the one you aimed at.
  */
 @Composable
-fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () -> Unit, onRepair: () -> Unit, onNew: () -> Unit = {}) {
+fun SessionListScreen(
+    graph: AppGraph,
+    onOpen: (String) -> Unit,
+    onSettings: () -> Unit,
+    onRepair: () -> Unit,
+    onNew: () -> Unit = {},
+    onAccounts: () -> Unit = {},
+) {
     val state by graph.core.state.collectAsState()
     val conn by graph.client.state.collectAsState()
     val creds by graph.credentials.collectAsState()
@@ -75,6 +82,12 @@ fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () 
                     )
                 }
             }
+        }
+
+        // Only once the Mac has more than one account: the active one and how full it is.
+        val active = state.activeAccount
+        if (active != null && state.accounts.size > 1) {
+            item { AccountChip(active, onClick = onAccounts) }
         }
 
         connectionBanner(conn, creds?.bridgeName)?.let { (text, isFatal) ->
@@ -109,10 +122,16 @@ fun SessionListScreen(graph: AppGraph, onOpen: (String) -> Unit, onSettings: () 
 
         items(visible, key = { it.id }) { s ->
             val needsYou = s.state.needsYou
+            val onOther = s.account != null && state.accounts.size > 1 && s.account != state.activeAccountId
+            val sub = Fmt.listSubtitle(s, state.permissionFor(s)?.summary)
             RowCard(
                 title = s.displayName,
-                subtitle = Fmt.listSubtitle(s, state.permissionFor(s)?.summary),
-                subtitleColor = if (needsYou) Cw.NeedsYou else Cw.TextDim,
+                subtitle = when {
+                    s.limited -> "Stopped at its limit · ${state.account(s.account)?.displayName ?: "its account"}"
+                    onOther -> "$sub · ${state.account(s.account)?.displayName}"
+                    else -> sub
+                },
+                subtitleColor = if (s.limited) Cw.Bad else if (needsYou) Cw.NeedsYou else Cw.TextDim,
                 border = if (needsYou) Cw.NeedsYou else null,
                 leading = { SessionDot(s) },
                 modifier = Modifier.alpha(if (s.state.isDone && !s.open) 0.7f else 1f),

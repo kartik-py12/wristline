@@ -92,6 +92,43 @@ in a normal terminal). If not, use `claude-watch install-hooks --absolute`.
   Without hooks installed the bridge still follows transcripts and guesses status from them.
 - Ended sessions disappear after 2 h, idle ones after 24 h without activity.
 
+## Several Claude accounts
+
+Each Claude account lives in its own Claude Code config folder, the way Anthropic documents for
+staying signed in to several accounts ([authentication docs](https://code.claude.com/docs/en/authentication)).
+Claude Code keeps each folder's login in its own place (on macOS a Keychain entry keyed to the folder),
+so the bridge never reads, stores or sends a token.
+
+```sh
+claude-watch accounts add "Work 2"        # makes ~/.claude-work-2, sharing settings, hooks and session history
+claude-watch accounts login "Work 2"      # runs `claude auth login` in that folder; you pick the account
+claude-watch install-statusline           # usage readings (keeps your own status line, runs it after ours)
+echo 'eval "$(claude-watch shell-init)"' >> ~/.zshrc   # plain `claude` starts on the active account
+claude-watch accounts                     # every account with its 5-hour and weekly use
+claude-watch accounts use "Work 2"        # or switch from the watch
+```
+
+- **Switching never stops anything.** A running session keeps the account it started on. The active
+  account is what new sessions use: the watch's New session, headless runs from the watch,
+  `claude-watch run`, and plain `claude` in a new terminal once `shell-init` is in your shell.
+- **Moving a session.** On the watch's switch screen you can tick sessions to move. Sessions a limit
+  stopped are ticked for you. A moved session is resumed (`claude --resume`, same conversation) in a
+  new tmux session on the new account; one that a limit stopped is told to carry on. Only sessions that
+  aren't mid-turn move; a tmux session waiting for input is closed with `/exit` first. Sessions open in
+  a plain terminal or as background agents have to be closed there first.
+- **Shared history.** New account folders link `projects/` (and settings, CLAUDE.md, commands, agents,
+  skills, plugins) to `~/.claude`, which is what lets a session resume on another account. A folder that
+  already has its own `projects/` keeps it; its sessions can't move until that's shared.
+- **Usage.** Claude Code gives the status line command each session's 5-hour and weekly use and reset
+  times ([status line docs](https://code.claude.com/docs/en/statusline), claude.ai Pro, Max and Ultra).
+  `claude-watch statusline` passes only those numbers and the folder name to the bridge, which keeps the
+  latest reading per account in `~/.claude-watch/usage.json`. An account you haven't used lately shows its
+  last reading and drops to 0% when the window resets. Alerts go to the watch at 80%, 95% and at the limit,
+  with the account that has the most room left.
+- **The main account** (`~/.claude`) is always started with no `CLAUDE_CONFIG_DIR`. Setting the variable
+  to `~/.claude` would make Claude Code look in a different Keychain entry and ask you to log in again.
+- Nothing switches by itself. Every switch or move comes from you, on the watch or the CLI.
+
 ## Sending prompts from the watch
 
 1. **tmux** (preferred): if the session runs in tmux (`claude-watch run`, or any tmux pane — the hook

@@ -34,6 +34,7 @@ I run a lot of Claude Code sessions in my terminal and wear a Galaxy Watch7 LTE.
 - **Start a new session** in a project folder on your Mac, from the watch.
 - **Tile and complication.** A live count of sessions working, needing you and idle, one swipe from the watch face.
 - **Full activity feed.** Every prompt, file read, edit and command, scrollable with the bezel.
+- **Several Claude accounts.** Switch the account new sessions use with one tap; running sessions keep going. See each account's 5-hour and weekly use as rings, get a buzz at 80%, 95% and at the limit, and move a limit-stopped session to another account to carry on. Logins stay in Claude Code's own storage. See [bridge/README.md](bridge/README.md#several-claude-accounts).
 
 <details>
 <summary>More screens</summary>
