@@ -136,7 +136,7 @@ export async function editHooks(mode: "install" | "uninstall", o: EditOptions = 
   const after = JSON.stringify(next, null, 2) + "\n";
   const beforeNorm = before.trim() ? JSON.stringify(settings, null, 2) + "\n" : "";
   if (after === beforeNorm || (mode === "uninstall" && !before)) {
-    console.log(mode === "install" ? "Hooks are already installed; nothing to change." : "No Claude Watch hooks found; nothing to change.");
+    console.log(mode === "install" ? "Hooks are already installed; nothing to change." : "No Wristline hooks found; nothing to change.");
     return 0;
   }
   console.log(`Changes to ${file}:\n`);

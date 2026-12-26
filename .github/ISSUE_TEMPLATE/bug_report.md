@@ -21,7 +21,7 @@ A clear description of the bug.
 - Version or commit:
 - Watch model and Wear OS version:
 - macOS version, Node.js version (`node -v`), Claude Code version (`claude --version`):
-- How the session was started: `claude-watch run` (tmux) / plain `claude` / Terminal.app / background session
+- How the session was started: `wristline run` (tmux) / plain `claude` / Terminal.app / background session
 
 **Logs**
-Output of `claude-watch status` and any bridge log lines around the problem. Remove anything private first. Never paste pairing codes, device secrets or API keys.
+Output of `wristline status` and any bridge log lines around the problem. Remove anything private first. Never paste pairing codes, device secrets or API keys.

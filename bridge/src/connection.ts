@@ -180,11 +180,11 @@ export class WatchConnection {
       const dev = typeof msg.deviceId === "string" ? this.host.findDevice(msg.deviceId) : undefined;
       if (!dev) {
         this.host.handshakeFailed(this.ip);
-        return this.fail("bad_device", "This watch is not paired with this Mac. Pair again with `claude-watch pair`.");
+        return this.fail("bad_device", "This watch is not paired with this Mac. Pair again with `wristline pair`.");
       }
       this.device = dev;
     } else {
-      if (!this.host.pairingOpen()) return this.fail("not_pairing", "Run `claude-watch pair` on the Mac first.");
+      if (!this.host.pairingOpen()) return this.fail("not_pairing", "Run `wristline pair` on the Mac first.");
       if (!this.host.claimPairSlot(this)) return this.fail("not_pairing", "Another watch is pairing right now. Try again shortly.");
     }
 
@@ -228,7 +228,7 @@ export class WatchConnection {
     const keys = deriveKeys(this.Z!, this.T!, secret);
     if (!safeEqual(hmac(keys.c_w, keys.T), mac)) {
       this.host.handshakeFailed(this.ip);
-      return this.fail("bad_device", "Device authentication failed. Pair again with `claude-watch pair`.");
+      return this.fail("bad_device", "Device authentication failed. Pair again with `wristline pair`.");
     }
     this.sendPlain({ t: "confirm", mac: b64(hmac(keys.c_b, keys.T)) });
     this.openChannel(keys.k_w2b, keys.k_b2w);

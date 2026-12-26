@@ -105,7 +105,7 @@ fun PairingScreen(graph: AppGraph, target: HostPort, name: String, onPaired: () 
                 is PairPhase.Error -> {
                     val (title, body) = when (p.reason) {
                         FailReason.BAD_CODE -> "Code didn't match" to "The code typed on the Mac was different. Try again with a new code."
-                        FailReason.NOT_PAIRING -> "Mac isn't pairing" to "Run claude-watch pair in your Mac's terminal, then try again."
+                        FailReason.NOT_PAIRING -> "Mac isn't pairing" to "Run wristline pair in your Mac's terminal, then try again."
                         FailReason.UNREACHABLE -> "Can't reach ${ui.macName.ifBlank { target.host }}" to
                             "Check the watch is on the same wifi (or Tailscale) and the bridge is running."
                         FailReason.NOT_ALLOWED -> "Address not allowed" to p.message

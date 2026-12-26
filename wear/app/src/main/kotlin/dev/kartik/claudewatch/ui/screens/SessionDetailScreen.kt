@@ -135,7 +135,7 @@ fun SessionDetailScreen(graph: AppGraph, sessionId: String, onVoice: () -> Unit,
             if (!canSend) {
                 item {
                     BodyText(
-                        if (session.open) "Open in a terminal the watch can't type into. Start it with claude-watch run, or in Terminal.app."
+                        if (session.open) "Open in a terminal the watch can't type into. Start it with wristline run, or in Terminal.app."
                         else "Can't send to this session right now.",
                         color = Cw.TextFaint, size = 10.sp, lineHeight = 13.sp, inset = 30.dp,
                     )

@@ -2,11 +2,11 @@
 
 <img src="docs/images/logo.svg" width="112" alt="">
 
-# Claude Watch
+# Wristline
 
 **A secure tunnel between your watch and your Mac. Follow every Claude Code session from your wrist.**
 
-[![build](https://github.com/kartik-py12/claude-watch/actions/workflows/build.yml/badge.svg)](https://github.com/kartik-py12/claude-watch/actions/workflows/build.yml)
+[![build](https://github.com/kartik-py12/wristline/actions/workflows/build.yml/badge.svg)](https://github.com/kartik-py12/wristline/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-D97757.svg)](LICENSE)
 ![Wear OS](https://img.shields.io/badge/watch-Wear%20OS%203%2B-2A2826.svg)
 ![macOS](https://img.shields.io/badge/bridge-macOS-2A2826.svg)
@@ -18,6 +18,8 @@
 <sub>Design renders of the watch screens, drawn from the app's UI design. The running app can differ in small details.</sub>
 
 </div>
+
+> **About the name:** Wristline started out as Claude Watch. The Mac command is now `wristline`; the old `claude-watch` command still works, and the hooks and status line that Claude Code runs keep calling `claude-watch`, so an existing setup keeps working without reinstalling anything. The pairing data in `~/.claude-watch` and the Keychain item `claude-watch-deepgram` keep their names for the same reason.
 
 ## Why I built this
 
@@ -68,11 +70,11 @@ The wire format is specified in [PROTOCOL.md](PROTOCOL.md).
 
 In plain words:
 
-- **Pairing code.** The watch shows a random 8-digit code; you type it on the Mac. Pairing works only while `claude-watch pair` is running, gives 3 tries per 5-minute window, and each code works once.
+- **Pairing code.** The watch shows a random 8-digit code; you type it on the Mac. Pairing works only while `wristline pair` is running, gives 3 tries per 5-minute window, and each code works once.
 - **Encryption.** Every connection does a fresh ECDH (P-256) key exchange, mixed with the pairing code or the watch's own 32-byte secret. After a short hello, every message both ways is encrypted and authenticated with AES-256-GCM, with strict counters so replayed or reordered frames close the connection.
 - **Hook port bound to localhost.** Port 47822 listens on `127.0.0.1` only and needs a per-start token, so nothing on your network can reach it.
 - **Deepgram key stays on the Mac** (in the Keychain). The watch never sees it.
-- **Secrets at rest.** The watch keeps its secret encrypted with an Android Keystore key; the bridge keeps its state in `~/.claude-watch` with owner-only permissions. Revoke a lost watch with `claude-watch unpair <id>`.
+- **Secrets at rest.** The watch keeps its secret encrypted with an Android Keystore key; the bridge keeps its state in `~/.claude-watch` with owner-only permissions. Revoke a lost watch with `wristline unpair <id>`.
 
 What is **not** protected:
 
@@ -89,14 +91,14 @@ Found a security issue? See [SECURITY.md](SECURITY.md).
 **1. Mac bridge** (macOS 13+, Node.js 20+, Claude Code installed):
 
 ```bash
-git clone https://github.com/kartik-py12/claude-watch.git
-cd claude-watch/bridge
-npm install && npm link          # builds and puts `claude-watch` on your PATH
-claude-watch install-hooks       # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
-claude-watch start               # leave this running
+git clone https://github.com/kartik-py12/wristline.git
+cd wristline/bridge
+npm install && npm link          # builds and puts `wristline` on your PATH
+wristline install-hooks       # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
+wristline start               # leave this running
 ```
 
-**2. Watch app.** Download `claude-watch-<version>.apk` from the [latest release](https://github.com/kartik-py12/claude-watch/releases/latest), then install it over wireless ADB (turn on **Developer options > ADB debugging** and **Wireless debugging** on the watch first):
+**2. Watch app.** Download `claude-watch-<version>.apk` from the [latest release](https://github.com/kartik-py12/wristline/releases/latest), then install it over wireless ADB (turn on **Developer options > ADB debugging** and **Wireless debugging** on the watch first):
 
 ```bash
 adb pair <watch-ip>:<pair-port>        # 6-digit code from "Pair new device" on the watch
@@ -104,9 +106,9 @@ adb connect <watch-ip>:<port>          # port from the main Wireless debugging s
 adb install -r claude-watch-<version>.apk
 ```
 
-**3. Pair.** Open the app on the watch, pick your Mac (or type its address), then on the Mac run `claude-watch pair` and type the code the watch shows.
+**3. Pair.** Open the app on the watch, pick your Mac (or type its address), then on the Mac run `wristline pair` and type the code the watch shows.
 
-Start sessions with `claude-watch run` (Claude Code inside tmux) so the watch can type into them. Plain `claude` sessions show up too.
+Start sessions with `wristline run` (Claude Code inside tmux) so the watch can type into them. Plain `claude` sessions show up too.
 
 The full walkthrough (watch developer settings, Deepgram key, start at login, troubleshooting) is in [docs/INSTALL.md](docs/INSTALL.md).
 
@@ -123,7 +125,7 @@ The full walkthrough (watch developer settings, Deepgram key, start at login, tr
 
 ```
 claude-watch/
-├── bridge/            Mac bridge: the `claude-watch` CLI (TypeScript, Node 20+)
+├── bridge/            Mac bridge: the `wristline` CLI (TypeScript, Node 20+)
 ├── wear/
 │   ├── protocol/      pure Kotlin/JVM: crypto, handshake, protocol client, state (unit-tested)
 │   └── app/           Wear OS app: Compose for Wear OS screens, tile, complication
@@ -138,7 +140,7 @@ More detail: [bridge/README.md](bridge/README.md) and [wear/README.md](wear/READ
 
 ## Ideas
 
-Ideas and planned work are tracked in [GitHub issues](https://github.com/kartik-py12/claude-watch/issues).
+Ideas and planned work are tracked in [GitHub issues](https://github.com/kartik-py12/wristline/issues).
 
 ## Contributing
 

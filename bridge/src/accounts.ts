@@ -7,8 +7,8 @@
  * - Main account: the folder Claude Code uses with no CLAUDE_CONFIG_DIR (~/.claude). It must be
  *   started WITHOUT the variable: setting it to ~/.claude explicitly would key a different
  *   Keychain entry and look logged out.
- * - Active account: which folder new sessions use (watch "New session", `claude-watch run`, and
- *   plain `claude` via `claude-watch shell-init`). Running sessions keep the account they started on.
+ * - Active account: which folder new sessions use (watch "New session", `wristline run`, and
+ *   plain `claude` via `wristline shell-init`). Running sessions keep the account they started on.
  * - Usage: Claude Code hands its status line command `rate_limits` (5-hour and 7-day used % and
  *   reset times, documented). `claude-watch statusline` forwards those to the bridge, which keeps
  *   the latest reading per account in usage.json.
@@ -571,7 +571,7 @@ export function linkShared(mainDir: string, dir: string): { linked: string[]; sk
 /** zsh/bash function so plain `claude` in a new terminal starts on the active account. */
 export function shellInit(cliBase = "claude-watch"): string {
   return [
-    "# Claude Watch: plain `claude` starts on the account you picked (claude-watch accounts use <name>).",
+    "# Wristline: plain `claude` starts on the account you picked (wristline accounts use <name>).",
     "claude() {",
     '  if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then command claude "$@"; return; fi',
     "  local __cw_dir",

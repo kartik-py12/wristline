@@ -4,16 +4,9 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
-### Added
-
-- Several Claude accounts: each account lives in its own Claude Code config folder, so logins stay in Claude Code's own storage. `claude-watch accounts add`, `login`, `use`, `rename`, `remove`, and `shell-init` so plain `claude` starts on the active account.
-- Switch accounts from the watch or the CLI. Running sessions keep their account; new sessions start on the active one. Idle or limit-stopped sessions can be moved to the new account and resumed with the same conversation.
-- Usage for every account: 5-hour and weekly use from Claude Code's status line (`claude-watch install-statusline`, which keeps your own status line), shown as two rings on the watch's Accounts screen.
-- Usage alerts on the watch at 80%, 95% and at the limit, with the account that has the most room left.
-
 ## [0.1.0] - 2026-12-26
 
-First public version.
+First public version. The project started out as Claude Watch and is now called Wristline; the old `claude-watch` command still works.
 
 ### Watch app (Wear OS)
 
@@ -27,7 +20,7 @@ First public version.
 - Tile and complication with live session counts.
 - Settings: stay connected in the background, haptics, edit saved replies, unpair.
 
-### Mac bridge (`claude-watch` CLI)
+### Mac bridge (`wristline` CLI)
 
 - Tracks every Claude Code session through hooks and transcripts, including sessions that were already running.
 - Encrypted WebSocket server for paired watches (ECDH P-256, HKDF, AES-256-GCM, replay protection) and a loopback-only, token-protected hook port.
@@ -38,9 +31,16 @@ First public version.
 - Deepgram speech-to-text proxy; the API key stays in the Mac's Keychain.
 - Commands: `start`, `pair`, `devices`, `unpair`, `install-hooks`, `uninstall-hooks`, `run`, `status`.
 
+### Accounts
+
+- Several Claude accounts: each account lives in its own Claude Code config folder, so logins stay in Claude Code's own storage. `wristline accounts add`, `login`, `use`, `rename`, `remove`, and `shell-init` so plain `claude` starts on the active account.
+- Switch accounts from the watch or the CLI. Running sessions keep their account; new sessions start on the active one. Idle or limit-stopped sessions can be moved to the new account and resumed with the same conversation.
+- Usage for every account: 5-hour and weekly use from Claude Code's status line (`wristline install-statusline`, which keeps your own status line), shown as two rings on the watch's Accounts screen.
+- Usage alerts on the watch at 80%, 95% and at the limit, with the account that has the most room left.
+
 ### Project
 
 - CI builds the APK and runs the protocol and bridge tests; tagged releases attach the APK.
 
-[Unreleased]: https://github.com/kartik-py12/claude-watch/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/kartik-py12/claude-watch/releases/tag/v0.1.0
+[Unreleased]: https://github.com/kartik-py12/wristline/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/kartik-py12/wristline/releases/tag/v0.1.0

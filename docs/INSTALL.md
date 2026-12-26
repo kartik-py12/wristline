@@ -1,6 +1,6 @@
-# Claude Watch: install guide
+# Wristline: install guide
 
-Get **Claude Watch** running: the Wear OS app on a Samsung Galaxy Watch7 LTE, plus the `claude-watch` bridge on your Mac.
+Get **Wristline** running: the Wear OS app on a Samsung Galaxy Watch7 LTE, plus the `wristline` bridge on your Mac.
 
 ```
  Galaxy Watch7  ── Wi-Fi, port 47821, encrypted ──►  Mac: claude-watch bridge  ◄── hooks (127.0.0.1:47822) ──  Claude Code sessions
@@ -32,7 +32,7 @@ Get **Claude Watch** running: the Wear OS app on a Samsung Galaxy Watch7 LTE, pl
 
 ### Easiest: download a prebuilt APK
 
-Download `claude-watch-<version>.apk` from the [GitHub Releases page](https://github.com/kartik-py12/claude-watch/releases/latest). For a build of the latest `main` that isn't released yet, open the newest successful [build workflow run](https://github.com/kartik-py12/claude-watch/actions/workflows/build.yml) and download its `claude-watch-debug-apk` artifact (a zip with the APK inside; you need to be signed in to GitHub). With a prebuilt APK you only need adb (`brew install --cask android-platform-tools`); skip to section 2 and use the downloaded file's path in the `adb install` command.
+Download `claude-watch-<version>.apk` from the [GitHub Releases page](https://github.com/kartik-py12/wristline/releases/latest). For a build of the latest `main` that isn't released yet, open the newest successful [build workflow run](https://github.com/kartik-py12/wristline/actions/workflows/build.yml) and download its `claude-watch-debug-apk` artifact (a zip with the APK inside; you need to be signed in to GitHub). With a prebuilt APK you only need adb (`brew install --cask android-platform-tools`); skip to section 2 and use the downloaded file's path in the `adb install` command.
 
 To build it yourself instead, use option A or B.
 
@@ -106,7 +106,7 @@ Wear OS 3 and later dropped Bluetooth debugging, and the Watch7 has no USB data 
    # → Success
    ```
    You can leave out `-s ...` when only one device is listed. `-r` replaces an existing install and keeps its data, so use the same command for updates.
-3. **Claude Watch** now appears in the watch's app list.
+3. **Wristline** now appears in the watch's app list.
 
 **GUI alternative:** in Android Studio, open the run-configuration (device) menu, or **Device Manager**, and choose **Pair Devices Using Wi-Fi**. Pick **Pair using pairing code**, because the watch cannot scan the QR code. Type the 6 digits from the watch's **Pair new device** screen. After that, the green **Run** button builds and installs in one step.
 
@@ -123,25 +123,25 @@ Wear OS 3 and later dropped Bluetooth debugging, and the Watch7 has no USB data 
 
 ### 3.1 Install the CLI
 
-These match `bridge/README.md`. `npm install` also builds the CLI and pulls the optional Claude Agent SDK (use `npm install --omit=optional` and `claude-watch start --no-sdk` to skip it):
+These match `bridge/README.md`. `npm install` also builds the CLI and pulls the optional Claude Agent SDK (use `npm install --omit=optional` and `wristline start --no-sdk` to skip it):
 
 ```bash
 cd watch-app/bridge
 npm install
-npm link              # puts `claude-watch` on your PATH
-claude-watch status   # sanity check
+npm link              # puts `wristline` on your PATH
+wristline status   # sanity check
 ```
 
 ### 3.2 Install the Claude Code hooks
 
 ```bash
-claude-watch install-hooks
+wristline install-hooks
 ```
 
 - This backs up `~/.claude/settings.json`, shows a diff and asks **y/N**.
 - Each hook runs `claude-watch hook <Event>`. It exits immediately when the bridge isn't running, so Claude Code never slows down or breaks.
 - Running sessions usually pick up the change automatically. Restart a session if the hooks don't show up (see section 7).
-- To undo: `claude-watch uninstall-hooks`.
+- To undo: `wristline uninstall-hooks`.
 
 ### 3.3 Store the Deepgram key in the Keychain (optional, for voice)
 
@@ -163,7 +163,7 @@ Because `-w` is the last argument, `security` **prompts** for the key, so the ke
 ### 3.4 Start the bridge
 
 ```bash
-claude-watch start
+wristline start
 ```
 
 It listens on `0.0.0.0:47821` for the watch, on `127.0.0.1:47822` for hooks, and advertises itself on the network as `_claudewatch._tcp`.
@@ -219,7 +219,7 @@ launchctl bootout  gui/$(id -u)/local.claude-watch                              
 tail -f ~/Library/Logs/claude-watch.log
 ```
 
-If `claude-watch` is a Node script with `#!/usr/bin/env node`, the PATH above lets it find node. Otherwise put the full node path first in `ProgramArguments`, followed by the script.
+If `wristline` is a Node script with `#!/usr/bin/env node`, the PATH above lets it find node. Otherwise put the full node path first in `ProgramArguments`, followed by the script.
 
 > **Local Network note (macOS 15+):** Apple exempts Terminal-launched tools and launchd *daemons* from Local Network privacy, but **not** launchd *agents* like this one. If the watch stops finding the Mac once the bridge runs as a login item, open **System Settings > Privacy & Security > Local Network** and turn on `node`, if it's listed. Typing the Mac's IP into the watch (section 6) always works as a fallback, because accepting incoming connections doesn't need this permission.
 
@@ -229,13 +229,13 @@ If `claude-watch` is a Node script with `#!/usr/bin/env node`, the PATH above le
 
 ## 4. Pair the watch with the Mac (once per watch)
 
-1. Make sure `claude-watch start` (or the login item) is running.
-2. On the watch, open **Claude Watch**. It lists Macs it finds on the network. Tap yours. If none appears, use **manual address** and enter `<Mac IP>:47821` (see section 6).
+1. Make sure `wristline start` (or the login item) is running.
+2. On the watch, open **Wristline**. It lists Macs it finds on the network. Tap yours. If none appears, use **manual address** and enter `<Mac IP>:47821` (see section 6).
 3. The watch shows an **8-digit code**, for example `4821 7730`.
 4. On the Mac:
    ```bash
-   claude-watch pair
-   # Open Claude Watch on your watch, pick this Mac, then type the code it shows:
+   wristline pair
+   # Open Wristline on your watch, pick this Mac, then type the code it shows:
    48217730
    ```
    The pairing window stays open for 5 minutes. Three wrong codes close it. Each code works once.
@@ -244,8 +244,8 @@ If `claude-watch` is a Node script with `#!/usr/bin/env node`, the PATH above le
 Manage paired watches:
 
 ```bash
-claude-watch devices          # list paired watches and their IDs
-claude-watch unpair <id>      # revoke one (lost or replaced watch)
+wristline devices          # list paired watches and their IDs
+wristline unpair <id>      # revoke one (lost or replaced watch)
 ```
 
 ---
@@ -254,14 +254,14 @@ claude-watch unpair <id>      # revoke one (lost or replaced watch)
 
 | You want to... | Do this |
 |---|---|
-| Watch progress **and** type prompts or interrupt from the watch | Start sessions with **`claude-watch run`** instead of `claude`. It accepts the same arguments, e.g. `claude-watch run --resume`, and runs Claude inside tmux so the watch can type into it. Detach with `Ctrl-b d`, reattach with `tmux attach`. |
+| Watch progress **and** type prompts or interrupt from the watch | Start sessions with **`wristline run`** instead of `claude`. It accepts the same arguments, e.g. `wristline run --resume`, and runs Claude inside tmux so the watch can type into it. Detach with `Ctrl-b d`, reattach with `tmux attach`. |
 | Just watch and approve | Plain `claude` works. With the hooks installed, the session shows up on the watch with live status and todos, and permission prompts buzz the watch. |
 | Send a prompt to a plain `claude` session | Works only when the session is **idle or ended**. The bridge then resumes it headless (Agent SDK) and routes any permission prompts to the watch. Don't keep typing in the original terminal at the same time, or the two will interleave in one session. |
 | Approve or deny a tool | Tap **Allow** or **Deny** on the watch. If you don't answer within the timeout (120 s by default) or no watch is connected, the normal terminal prompt takes over. |
 | Talk instead of typing | Tap the mic. Audio goes encrypted to the Mac, which streams it to Deepgram and sends the text back to the watch to review before sending. |
 | Stop Claude mid-task | **Interrupt** on the watch sends Esc. tmux sessions only. |
 
-`claude-watch status` shows whether the bridge is up, whether the hooks are installed, which watches are connected and whether a Deepgram key was found.
+`wristline status` shows whether the bridge is up, whether the hooks are installed, which watches are connected and whether a Deepgram key was found.
 
 ---
 
@@ -292,25 +292,25 @@ If you add a manual address in the app, it is the same flow as on Wi-Fi: **manua
 
 **The watch can't find the Mac**
 - Same network? Guest networks, mesh "IoT" networks and office Wi-Fi often isolate clients or block mDNS. Use **manual address** with the Mac's IP: `ipconfig getifaddr en0`, or **System Settings > Wi-Fi > Details**. Then `<ip>:47821`.
-- Is the bridge running? `claude-watch status`, or `lsof -iTCP:47821 -sTCP:LISTEN`.
+- Is the bridge running? `wristline status`, or `lsof -iTCP:47821 -sTCP:LISTEN`.
 - Firewall: in **System Settings > Network > Firewall > Options**, make sure `node` is set to allow incoming connections. Turn off "Block all incoming connections".
 - Running as a login item? See the Local Network note in 3.5.
 - Watch drops Wi-Fi when the phone is nearby? Check that **Turn off automatic Wi-Fi** is on (2.1), or keep the watch's Wi-Fi switched on.
 
 **Pairing fails**
-- `not_pairing`: run `claude-watch pair` first, then pick the Mac on the watch within 5 minutes.
-- `bad_code`: retype the 8 digits without the space. After 3 misses, run `claude-watch pair` again for a new window.
+- `not_pairing`: run `wristline pair` first, then pick the Mac on the watch within 5 minutes.
+- `bad_code`: retype the 8 digits without the space. After 3 misses, run `wristline pair` again for a new window.
 - `bad_device` on reconnect: the watch was unpaired on the Mac. Pair it again.
 
 **Sessions don't show up, or don't update (hooks not firing)**
 - In Claude Code, type **`/hooks`**. The `claude-watch hook ...` entries should be listed under their events. If they aren't, restart the session: settings edits are normally picked up live, but not always.
 - `/hooks` says *"Only hooks from managed settings run here"*: an org policy blocks personal hooks. The watch can't get events on that machine.
-- Check that `claude-watch` is on the PATH Claude Code sees (`which claude-watch`). If not, run `claude-watch install-hooks --absolute` so the hooks use the full path.
+- Check that `wristline` is on the PATH Claude Code sees (`which claude-watch`). If not, run `wristline install-hooks --absolute` so the hooks use the full path.
 - For details, run `claude --debug-file /tmp/claude.log` and `tail -f /tmp/claude.log`, or type `/debug` in a running session.
 - Is the bridge running? Hooks silently do nothing when it's down. That's by design.
 
 **Can't type into a session from the watch**
-- It wasn't started with `claude-watch run`, and it is busy. Wait for it to go idle, or start future sessions with `claude-watch run`.
+- It wasn't started with `wristline run`, and it is busy. Wait for it to go idle, or start future sessions with `wristline run`.
 - `tmux` not found when running as a login item: fix `PATH` in the plist.
 
 **Voice errors**
@@ -320,7 +320,7 @@ If you add a manual address in the app, it is the same flow as on Wi-Fi: **manua
 - Test the key without printing it:
   `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Token $(security find-generic-password -s claude-watch-deepgram -w)" https://api.deepgram.com/v1/projects`
   The result should be `200`.
-- Mic does nothing: allow the microphone permission for Claude Watch on the watch (**Settings > Apps > Claude Watch > Permissions**).
+- Mic does nothing: allow the microphone permission for Wristline on the watch (**Settings > Apps > Wristline > Permissions**).
 
 **adb problems**: see 2.4.
 
@@ -335,9 +335,9 @@ If you add a manual address in the app, it is the same flow as on Wi-Fi: **manua
 ## 8. Security, in plain words
 
 - **What's encrypted:** after a short hello, every message between watch and Mac is encrypted and authenticated with AES-256-GCM. The keys come from a fresh key exchange (ECDH P-256) on every connection, combined with the pairing code (first time) or a per-watch secret (afterwards). Frames are numbered, so a recorded message can't be replayed. Someone sniffing your Wi-Fi sees that a watch is talking to your Mac, plus the device and Mac names in the hello. They never see sessions, prompts, code or audio.
-- **What the pairing code protects against:** someone else on your Wi-Fi connecting their own copy of the app. The code is shown only on *your* watch and typed only on *your* Mac. An attacker gets 3 guesses per 5-minute window against 100 million codes, and only while you have `claude-watch pair` running. Outside a pairing window, unpaired devices are refused.
+- **What the pairing code protects against:** someone else on your Wi-Fi connecting their own copy of the app. The code is shown only on *your* watch and typed only on *your* Mac. An attacker gets 3 guesses per 5-minute window against 100 million codes, and only while you have `wristline pair` running. Outside a pairing window, unpaired devices are refused.
 - **Treat a paired watch like a key to your terminal.** It can approve tool runs and send prompts to Claude on your Mac. Keep a screen lock on the watch.
-- **Lost or sold watch:** on the Mac, `claude-watch devices`, then `claude-watch unpair <id>`. Its secret stops working immediately. Uninstalling the app or factory-resetting the watch also wipes the secret, which is stored in the Android Keystore.
+- **Lost or sold watch:** on the Mac, `wristline devices`, then `wristline unpair <id>`. Its secret stops working immediately. Uninstalling the app or factory-resetting the watch also wipes the secret, which is stored in the Android Keystore.
 - **Hook port:** `47822` is bound to `127.0.0.1` only. Nothing on the network can reach it, only programs on your Mac.
 - **Deepgram key:** stays in the Mac's Keychain. The watch never sees it. Audio goes watch → Mac (encrypted as above) → Deepgram (TLS).
 - **adb:** a debug backdoor while it's on. Turn it off after installing (2.4).

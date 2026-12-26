@@ -122,7 +122,7 @@ fun VoiceScreen(graph: AppGraph, sessionId: String, onDone: () -> Unit) {
                     PillButton("Use watch speech", modifier = Modifier.padding(top = 2.dp), background = Cw.Clay, color = Cw.Black, bold = true, onClick = ::launchWatchSpeech)
                 }
                 micDenied && ui.text.isBlank() -> {
-                    Text("Microphone is off for Claude Watch", color = Cw.Text, fontSize = 13.sp, textAlign = TextAlign.Center)
+                    Text("Microphone is off for Wristline", color = Cw.Text, fontSize = 13.sp, textAlign = TextAlign.Center)
                     PillButton("Use watch speech", modifier = Modifier.padding(top = 6.dp), onClick = ::launchWatchSpeech)
                 }
                 else -> Text(

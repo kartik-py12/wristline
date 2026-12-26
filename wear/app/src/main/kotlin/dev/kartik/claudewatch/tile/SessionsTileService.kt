@@ -72,7 +72,7 @@ class SessionsTileService : TileService() {
             .addContent(spacer(8f))
             .addContent(
                 LayoutElementBuilders.Text.Builder()
-                    .setText(s.headline.ifBlank { "Open Claude Watch" })
+                    .setText(s.headline.ifBlank { "Open Wristline" })
                     .setMaxLines(2)
                     .setMultilineAlignment(LayoutElementBuilders.TEXT_ALIGN_CENTER)
                     .setFontStyle(font(12f, TEXT_DIM, bold = false))

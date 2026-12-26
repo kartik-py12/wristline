@@ -152,14 +152,14 @@ export async function editStatusline(
   let saveNext: string | null | undefined;
   if (mode === "install") {
     if (isOurStatusline(curCmd)) {
-      console.log("The Claude Watch status line is already installed; nothing to change.");
+      console.log("The Wristline status line is already installed; nothing to change.");
       return 0;
     }
     saveNext = curCmd; // may be null: then ours prints the short default
     next.statusLine = { ...(cur && typeof cur === "object" ? cur : {}), type: "command", command: `${o.base ?? "claude-watch"} statusline` };
   } else {
     if (!isOurStatusline(curCmd)) {
-      console.log("No Claude Watch status line found; nothing to change.");
+      console.log("No Wristline status line found; nothing to change.");
       return 0;
     }
     const prev = store.statuslineNext;
@@ -175,7 +175,7 @@ export async function editStatusline(
   if (mode === "install") {
     console.log(
       curCmd
-        ? "Your own status line keeps working: Claude Watch runs it after noting your usage."
+        ? "Your own status line keeps working: Wristline runs it after noting your usage."
         : "Your status line will show the account and its 5-hour and weekly use.",
     );
   }

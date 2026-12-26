@@ -38,7 +38,7 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp wear/app/build/outputs/apk/debug/app-debug.apk "dist/claude-watch-${TAG}.apk"
+          cp wear/app/build/outputs/apk/debug/app-debug.apk "dist/wristline-${TAG}.apk"
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
@@ -95,7 +95,7 @@ jobs:
           fi
       - name: Create or update the release
         run: |
-          apk="dist/claude-watch-${TAG}.apk"
+          apk="dist/wristline-${TAG}.apk"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release upload "$TAG" "$apk" --clobber
             exit 0
