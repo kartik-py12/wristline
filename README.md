@@ -124,7 +124,7 @@ The full walkthrough (watch developer settings, Deepgram key, start at login, tr
 ## Project structure
 
 ```
-claude-watch/
+wristline/
 ├── bridge/            Mac bridge: the `wristline` CLI (TypeScript, Node 20+)
 ├── wear/
 │   ├── protocol/      pure Kotlin/JVM: crypto, handshake, protocol client, state (unit-tested)
