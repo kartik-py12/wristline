@@ -77,7 +77,10 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
     bridge.kill("SIGTERM");
   });
   await waitFor(() => bridgeLog.includes("listening"), 10_000, "bridge start");
-  assert.ok(!bridgeLog.match(/\b\d{8}\b/), "no code-like secrets in the log");
+  // The bridge id is 8 random hex chars and is logged on purpose; about 1 run in 40 it is all digits
+  // and looked like a pairing code. Mask it before looking for code-like numbers.
+  const logWithoutBridgeId = bridgeLog.replace(/\bBridge [0-9a-f]{8}\b/g, "Bridge <id>");
+  assert.ok(!logWithoutBridgeId.match(/\b\d{8}\b/), "no code-like secrets in the log");
 
   // Pair through the real `claude-watch pair` command, typing the code on its stdin.
   const code = generateCode();
