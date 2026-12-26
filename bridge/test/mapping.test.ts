@@ -15,8 +15,8 @@ test("transcript replay maps todos, lastMessage, model, branch, events", async (
   const tailer = new TranscriptTailer(store, 20);
   await tailer.track(SESSION_ID, transcript);
   const s = rec.session;
-  assert.equal(s.cwd, "/Users/k/code/pulse-api");
-  assert.equal(s.name, "pulse-api");
+  assert.equal(s.cwd, "/Users/k/code/demo-api");
+  assert.equal(s.name, "demo-api");
   assert.equal(s.branch, "feat/auth");
   assert.equal(s.model, "opus");
   assert.equal(s.lastMessage, "Tests pass. I'll commit next.");

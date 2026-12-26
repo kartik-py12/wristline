@@ -261,11 +261,11 @@ test("hub: moving an idle session resumes it on the new account in tmux; limit-s
   const { store: accounts, main } = newStore();
   const spare = accounts.add("Spare", path.join(tmpDir("acct-dirs"), "spare")).account;
   const store = new SessionStore(5);
-  const enc = "-Users-k-code-pulse-api";
+  const enc = "-Users-k-code-demo-api";
   fs.mkdirSync(path.join(main, "projects", enc), { recursive: true });
   const transcript = path.join(main, "projects", enc, `${SESSION_ID}.jsonl`);
   fs.writeFileSync(transcript, "");
-  const rec = store.ensure(SESSION_ID, { cwd: "/Users/k/code/pulse-api" });
+  const rec = store.ensure(SESSION_ID, { cwd: "/Users/k/code/demo-api" });
   rec.transcriptPath = transcript;
   store.patch(SESSION_ID, { status: "waiting_input", account: MAIN_ID, limited: true });
   rec.tmuxPane = "%7";
@@ -298,7 +298,7 @@ test("hub: moving an idle session resumes it on the new account in tmux; limit-s
   assert.equal(args[0], "new-session");
   const dd = args.indexOf("--");
   assert.deepEqual(args.slice(dd + 1), ["env", `CLAUDE_CONFIG_DIR=${spare.configDir}`, "claude", "--resume", SESSION_ID, "Continue where you left off."]);
-  assert.ok(args.includes("/Users/k/code/pulse-api"));
+  assert.ok(args.includes("/Users/k/code/demo-api"));
   assert.equal(store.get(SESSION_ID)?.session.account, spare.id);
   assert.equal(store.get(SESSION_ID)?.session.limited, false);
   assert.equal(accounts.activeId, spare.id);

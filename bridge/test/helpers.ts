@@ -29,7 +29,7 @@ export function tmpDir(prefix: string): string {
 /** A fake ~/.claude with the fixture transcript under projects/. Returns {claudeDir, transcript}. */
 export function makeClaudeDir(withTranscript = true): { claudeDir: string; transcript: string } {
   const claudeDir = tmpDir("claude");
-  const proj = path.join(claudeDir, "projects", "-Users-k-code-pulse-api");
+  const proj = path.join(claudeDir, "projects", "-Users-k-code-demo-api");
   fs.mkdirSync(proj, { recursive: true });
   const transcript = path.join(proj, `${SESSION_ID}.jsonl`);
   if (withTranscript) fs.copyFileSync(path.join(FIXTURES, "transcript.jsonl"), transcript);

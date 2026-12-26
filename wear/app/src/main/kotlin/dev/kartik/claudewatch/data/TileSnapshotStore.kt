@@ -7,7 +7,7 @@ data class TileSnapshot(
     val working: Int = 0,
     val needsYou: Int = 0,
     val done: Int = 0,
-    /** e.g. "pulse-api is waiting for your approval" */
+    /** e.g. "demo-api is waiting for your approval" */
     val headline: String = "",
     val connected: Boolean = false,
     val paired: Boolean = false,

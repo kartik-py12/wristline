@@ -50,7 +50,7 @@ class WatchClientIntegrationTest {
     }
 
     @Test fun pairThenAuthThenTraffic() = runBlocking {
-        bridge.sessions += sessionJson("pulse-api", "working")
+        bridge.sessions += sessionJson("demo-api", "working")
         val client = client()
         val core = WatchCore(client, scope)
         val creds = pairedCreds(client)
@@ -60,19 +60,19 @@ class WatchClientIntegrationTest {
         // Pairing socket closes, a fresh auth socket carries the traffic.
         assertEquals(2, bridge.connections.size)
 
-        withTimeout(3_000) { core.state.first { "pulse-api" in it.sessions } }
+        withTimeout(3_000) { core.state.first { "demo-api" in it.sessions } }
 
         // UNDISPATCHED: subscribe to the (non-replaying) signal flow before the update is sent.
         val signal = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { withTimeout(3_000) { core.signals.first() } }
-        bridge.awaitLive().send(buildJsonObject { put("t", "session.updated"); put("session", sessionJson("pulse-api", "waiting_input")) })
+        bridge.awaitLive().send(buildJsonObject { put("t", "session.updated"); put("session", sessionJson("demo-api", "waiting_input")) })
         assertTrue(signal.await() is Signal.NeedsInput)
 
-        val ack = core.sendPrompt("pulse-api", "Run the tests")
+        val ack = core.sendPrompt("demo-api", "Run the tests")
         assertEquals(AckResult(true, "tmux", null), ack)
         assertTrue(bridge.received.any { it.str("t") == "prompt.send" && it.str("text") == "Run the tests" })
 
-        assertTrue(core.subscribe("pulse-api"))
-        assertEquals(1, core.state.value.events["pulse-api"]?.size)
+        assertTrue(core.subscribe("demo-api"))
+        assertEquals(1, core.state.value.events["demo-api"]?.size)
 
         val stt = core.sttStart("stream-1")
         assertFalse(stt.ok)

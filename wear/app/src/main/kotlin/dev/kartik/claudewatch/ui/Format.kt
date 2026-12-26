@@ -26,7 +26,7 @@ object Fmt {
         return "%d:%02d".format(s / 60, s % 60)
     }
 
-    /** /Users/kartik/code/pulse-api -> ~/code/pulse-api */
+    /** /Users/kartik/code/demo-api -> ~/code/demo-api */
     fun shortPath(cwd: String): String = Regex("^/Users/[^/]+").replace(cwd, "~").ifBlank { cwd }
 
     /** Subtitle under a session in the list (design screen 2). */

@@ -148,7 +148,7 @@ test("sessions: hooks + transcript -> list, subscribe snapshot, live events, upd
     await tb.ctl("POST", "/hook", hookFixture("SessionStart", tb.transcript));
     const upd = await w.next((m) => m.t === "session.updated" && m.session.id === SESSION_ID);
     assert.equal(upd.session.status, "waiting_input");
-    assert.equal(upd.session.name, "pulse-api");
+    assert.equal(upd.session.name, "demo-api");
     assert.equal(upd.session.model, "opus");
 
     let list = await w.request({ t: "sessions.list" });
@@ -464,7 +464,7 @@ test("insight: pushed to subscribers after subscribe, cached until the session m
     const ins = await w.next((m) => m.t === "session.insight" && !m.pending && m.summary, 3000);
     assert.equal(ins.summary, "Fixed the login test; waiting for you.");
     assert.deepEqual(ins.replies, ["Run the tests", "Commit it", "Open a PR", "Explain the fix"]); // de-duplicated, max 4
-    assert.match(prompts[0], /Project: pulse-api/);
+    assert.match(prompts[0], /Project: demo-api/);
     assert.match(prompts[0], /USER: /);
     // Asking again with nothing new: answered from cache, no new model call.
     const again = await w.request({ t: "session.insight", sessionId: SESSION_ID });

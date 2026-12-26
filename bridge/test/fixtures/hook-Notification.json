@@ -1,7 +1,7 @@
 {
   "session_id": "0b6f0d2e-5a7c-4c1e-9d55-2f3a8c1e7b90",
   "transcript_path": "__TRANSCRIPT__",
-  "cwd": "/Users/k/code/pulse-api",
+  "cwd": "/Users/k/code/demo-api",
   "hook_event_name": "Notification",
   "message": "Claude needs your permission",
   "notification_type": "permission_prompt"
