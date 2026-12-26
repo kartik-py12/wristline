@@ -25,7 +25,7 @@ What it does:
 ## Install
 
 ```bash
-cd watch-app/bridge
+cd wristline/bridge
 npm install        # installs deps and builds (dist/)
 npm link           # puts `wristline` on your PATH
 claude-watch --help

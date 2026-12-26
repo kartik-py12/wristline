@@ -29,7 +29,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: claude-watch-debug-apk
+          name: wristline-debug-apk
           path: wear/app/build/outputs/apk/debug/*.apk
           if-no-files-found: warn
 
