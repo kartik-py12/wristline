@@ -15,12 +15,16 @@ import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
 import { editStatusline, runStatusline } from "./statusline.js";
+import { defaultServiceEnv, installService, restartService, serviceStatus, uninstallService, type ServiceResult } from "./service.js";
 
 const HELP = `wristline — follow and steer Claude Code sessions from your watch
 
 Usage:
   wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]
                                   Run the bridge (watches: 0.0.0.0:47821/v1, hooks: 127.0.0.1:47822)
+  wristline service install [--keep-awake]
+                                  Start the bridge by itself at login and keep it running
+  wristline service uninstall | status | restart
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
   wristline devices            List paired watches
   wristline unpair <deviceId>  Forget a watch
@@ -98,7 +102,7 @@ async function cmdPair(): Promise<number> {
     opened = await request("POST", "/control/pair/open");
   } catch (e) {
     if (e instanceof BridgeDown) {
-      console.error("The bridge is not running. Start it first in another terminal:  wristline start");
+      console.error("The bridge is not running. Start it at login with `wristline service install`, or in another terminal with `wristline start`.");
       return 1;
     }
     throw e;
@@ -359,11 +363,40 @@ async function cmdAccounts(args: string[]): Promise<number> {
   }
 }
 
+function printService(r: ServiceResult): number {
+  for (const l of r.lines) (r.ok ? console.log : console.error)(l);
+  return r.ok ? 0 : 1;
+}
+
+function cmdService(args: string[]): number {
+  const env = defaultServiceEnv();
+  const [sub, ...rest] = args;
+  switch (sub) {
+    case "install": {
+      const keepAwake = flag(rest, "--keep-awake");
+      const startArgs = rest.filter((a) => ["--no-mdns", "--no-sdk"].includes(a));
+      return printService(installService(env, { keepAwake, startArgs }));
+    }
+    case "uninstall":
+      return printService(uninstallService(env));
+    case undefined:
+    case "status":
+      return printService(serviceStatus(env));
+    case "restart":
+      return printService(restartService(env));
+    default:
+      console.error(`Unknown service command: ${sub}\n\n${HELP}`);
+      return 1;
+  }
+}
+
 async function main(): Promise<number> {
   const [cmd, ...args] = process.argv.slice(2);
   switch (cmd) {
     case "start":
       return cmdStart(args);
+    case "service":
+      return cmdService(args);
     case "pair":
       return cmdPair();
     case "devices":

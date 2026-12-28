@@ -40,7 +40,7 @@ don't want the SDK: `npm install --omit=optional` and run `wristline start --no-
 
 ```bash
 wristline install-hooks     # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
-wristline start             # leave this running in its own terminal (or a tmux window)
+wristline service install   # run it now and at every login (or `wristline start` in its own terminal)
 wristline pair              # in another terminal; type the 8-digit code the watch shows
 wristline run               # start Claude Code inside tmux so the watch can type into it
 wristline status            # check everything
@@ -57,6 +57,7 @@ watch can't connect.
 
 | Command | What it does |
 |---|---|
+| `wristline service install [--keep-awake] [--no-sdk] [--no-mdns]` | Runs the bridge as a login item (launchd agent `dev.wristline.bridge`) that restarts if it stops. Also `service status`, `restart`, `uninstall`. Log: `~/Library/Logs/wristline.log`. |
 | `wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
 | `wristline pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
 | `wristline devices` | Lists paired watches (works with the bridge stopped too). |
@@ -231,7 +232,7 @@ Works unchanged: on the watch, type the Mac's Tailscale IP or MagicDNS name with
   empty and the watch hides the progress ring and the "4/7" count.
 - One watch can be pairing at a time. A pairing connection is held open (no reply to its `confirm`) until you
   type the code, up to the 5‑minute window — the watch must not time out sooner.
-- `wristline start` runs in the foreground; to run it at login, wrap it in a launchd agent or a tmux window.
+- `wristline start` runs in the foreground; `wristline service install` runs it at login as a launchd agent instead.
 - Tested in a Linux container with the fake watch; not yet tested on a real Mac + Galaxy Watch.
 
 ## Development
