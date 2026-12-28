@@ -129,10 +129,41 @@ const SCOPE_RE = /^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)*$/;
 const RESERVED_TYPES = ["ping", "pong", "ack", "error", "paired", "relay", "revoke", "revoked", "hello", "confirm"];
 const RESERVED_PREFIXES = ["hub.", "device."];
 
-function reservedPattern(p: string): boolean {
-  if (RESERVED_TYPES.some((t) => typeMatches(p, t))) return true;
+/** True if pattern [p] could match an exact [types] entry or anything under one of [prefixes]. */
+function overlaps(p: string, types: readonly string[], prefixes: readonly string[]): boolean {
+  if (types.some((t) => typeMatches(p, t))) return true;
   const stem = p.endsWith("*") ? p.slice(0, -1) : p;
-  return RESERVED_PREFIXES.some((r) => stem.startsWith(r) || (p.endsWith("*") && r.startsWith(stem)));
+  return prefixes.some((r) => stem.startsWith(r) || (p.endsWith("*") && r.startsWith(stem)));
+}
+
+function reservedPattern(p: string): boolean {
+  return overlaps(p, RESERVED_TYPES, RESERVED_PREFIXES);
+}
+
+/**
+ * Wristline's namespaces: the first segment of every Wristline message type ("session", "sessions",
+ * "permission", ...), as a bare type and as a prefix. Only the built-in app may use them, so a type in
+ * them always means Wristline and can only ever reach Wristline devices. Shared hub services ("stt")
+ * are left out: any app that lists the service may use their types.
+ */
+const WRISTLINE_NAMESPACES: readonly string[] = [
+  ...new Set(
+    [...WRISTLINE_APP.inbound, ...WRISTLINE_APP.outbound]
+      .map((t) => t.split(".")[0].replace(/\*$/, ""))
+      .filter((seg) => !(WRISTLINE_APP.services ?? []).includes(seg)),
+  ),
+];
+const WRISTLINE_PREFIXES: readonly string[] = WRISTLINE_NAMESPACES.map((n) => `${n}.`);
+
+function wristlinePattern(p: string): boolean {
+  return overlaps(p, WRISTLINE_NAMESPACES, WRISTLINE_PREFIXES);
+}
+
+/** Why [p] can't appear in [def]'s patterns, or null. */
+function patternProblem(p: string, appId: string): string | null {
+  if (reservedPattern(p)) return `${p} is reserved for the hub`;
+  if (appId !== WRISTLINE_APP_ID && wristlinePattern(p)) return `${p} is reserved for Wristline`;
+  return null;
 }
 
 /** Returns null if [def] is a valid app definition, otherwise a reason. */
@@ -147,7 +178,8 @@ export function validateAppDefinition(def: unknown): string | null {
     if (!Array.isArray(list) || list.length > 200) return `${key} must be a list of message type patterns`;
     for (const p of list) {
       if (typeof p !== "string" || !TYPE_PATTERN_RE.test(p) || p === "*") return `${key}: bad pattern ${String(p).slice(0, 40)}`;
-      if (reservedPattern(p)) return `${key}: ${p} is reserved for the hub`;
+      const why = patternProblem(p, d.id);
+      if (why) return `${key}: ${why}`;
     }
   }
   if (!d.scopes || typeof d.scopes !== "object" || Array.isArray(d.scopes)) return "scopes must map scope names to patterns";
@@ -157,7 +189,10 @@ export function validateAppDefinition(def: unknown): string | null {
     if (!SCOPE_RE.test(s)) return `bad scope name ${s.slice(0, 40)}`;
     const pats = d.scopes[s];
     if (!Array.isArray(pats) || !pats.length) return `scope ${s} needs at least one pattern`;
-    for (const p of pats) if (typeof p !== "string" || !TYPE_PATTERN_RE.test(p) || p === "*") return `scope ${s}: bad pattern ${String(p).slice(0, 40)}`;
+    for (const p of pats) {
+      if (typeof p !== "string" || !TYPE_PATTERN_RE.test(p) || p === "*") return `scope ${s}: bad pattern ${String(p).slice(0, 40)}`;
+      if (d.id !== WRISTLINE_APP_ID && wristlinePattern(p)) return `scope ${s}: ${p} is reserved for Wristline`;
+    }
   }
   if (d.defaultScopes !== undefined) {
     if (!Array.isArray(d.defaultScopes) || d.defaultScopes.some((s) => typeof s !== "string" || !scopeNames.includes(s)))

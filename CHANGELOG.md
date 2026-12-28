@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Hub
 
-- Paired devices now belong to one app and carry explicit scopes, and the bridge checks them on every message in both directions. Before, every connection got every broadcast (including permission prompts) and any connection could answer a prompt; now only devices that hold the right scope do. Watches paired earlier become Wristline devices with every Wristline scope and keep working without re-pairing. `wristline devices` shows each device's app and scopes.
+- Paired devices now belong to one app and carry explicit scopes, and the bridge checks them on every message in both directions. Before, every connection got every broadcast (including permission prompts) and any connection could answer a prompt; now only devices that hold the right scope do. Watches paired earlier become Wristline devices with every Wristline scope and keep working without re-pairing. `wristline devices` shows each device's app and scopes. Session text, permission prompts and account alerts go only to Wristline devices, and other apps can't claim Wristline's message types.
 
 ### Relay
 

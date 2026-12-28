@@ -171,11 +171,18 @@ The bridge is a hub that can serve more than one app. Wristline is the built-in 
     pattern of one of the device's scopes. A pattern is an exact type or a prefix ending in `*`.
 - Inbound refusals: `{"t":"error","code":"forbidden"|"unknown_type"|"unknown_app","message","id"}`.
   The connection stays open.
-- Outbound refusals are silent: the message is simply not sent to that device. Broadcasts reach
-  only the devices whose scopes cover the type. Pending `permission.request`s are replayed after
-  auth only to devices that hold `permissions.answer`.
-- A Claude Code permission prompt waits for an answer only if a device that holds
+- Outbound refusals are silent: the message is simply not sent to that device. The hub's own
+  Wristline traffic (`session.*`, `sessions`, `projects`, `permission.*`, `accounts*`, `account.*`)
+  goes only to **Wristline devices**, and among them only to those whose scopes cover the type.
+  Pending `permission.request`s are replayed after auth only to Wristline devices that hold
+  `permissions.answer`.
+- A Claude Code permission prompt waits for an answer only if a Wristline device that holds
   `permissions.answer` is connected; otherwise it goes straight to the terminal prompt.
+- Wristline's namespaces are reserved: another app's definition may not name, in `inbound`,
+  `outbound` or a scope, any type or pattern that could match `session`, `sessions`, `projects`,
+  `permission`, `accounts`, `account` or `prompt`, or anything under them (`session.*`, `sess*`,
+  `s*`, ...); such a definition is rejected. `stt.*` is a shared hub service, not reserved. So a
+  type in those namespaces always means Wristline, whatever apps are installed.
 
 ### Wristline scopes
 
