@@ -145,7 +145,7 @@ export class Bridge implements ConnectionHost {
     this.accounts = new AccountsHub({
       store: this.store,
       accounts: opts.accounts ?? new AccountStore(opts.stateDir ?? defaultStateDir(), opts.claudeDir ?? defaultClaudeHome()),
-      broadcast: (m) => this.broadcast(m),
+      broadcast: (m) => this.broadcastWristline(m),
       refreshLive: () => this.refreshLive(),
       paneAlive: async (rec) => {
         const ref = paneRef(rec);
@@ -185,11 +185,11 @@ export class Bridge implements ConnectionHost {
     this.store.sdkAvailable = this.sdk.available;
 
     this.store.on("updated", (s: Session) => {
-      this.broadcast({ t: "session.updated", session: s });
+      this.broadcastWristline({ t: "session.updated", session: s });
       this.maybeRefreshInsight(s.id);
     });
     this.store.on("event", (sessionId: string, event: WatchEvent) => {
-      for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
+      for (const c of this.wristlineConns()) if (c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
       this.accounts.onEvent(sessionId, event);
     });
     this.store.on("removed", (sessionId: string) => {
@@ -197,16 +197,16 @@ export class Bridge implements ConnectionHost {
       this.lastStopTs.delete(sessionId);
       this.removedAt.set(sessionId, Date.now());
       for (const c of this.conns) c.subs.delete(sessionId);
-      this.broadcast({ t: "session.removed", sessionId });
+      this.broadcastWristline({ t: "session.removed", sessionId });
     });
     this.store.on("interrupted", (sessionId: string, ts: number) => {
       // Esc, or "No" in the terminal's permission dialog: no hook fires, only the transcript says so.
       this.lastStopTs.set(sessionId, Math.max(ts, Date.now()));
       this.permissions.observeHook(sessionId, "Interrupt");
     });
-    this.permissions.on("request", (msg) => this.broadcast(msg));
+    this.permissions.on("request", (msg) => this.broadcastWristline(msg));
     this.permissions.on("resolved", (r: { requestId: string; sessionId: string; decision: string; by: string }) => {
-      this.broadcast({ t: "permission.resolved", requestId: r.requestId, decision: r.decision, by: r.by });
+      this.broadcastWristline({ t: "permission.resolved", requestId: r.requestId, decision: r.decision, by: r.by });
       if (r.by === "terminal") {
         const rec = this.store.get(r.sessionId);
         if (rec) this.store.addEvent(r.sessionId, { ts: Date.now(), kind: "permission", text: r.decision === "allow" ? "Allowed in terminal" : "Answered in terminal" });
@@ -330,7 +330,7 @@ export class Bridge implements ConnectionHost {
     this.state.relayUrl = next;
     saveState(this.state, this.stateDirPath);
     this.startRelay();
-    this.broadcast({ t: "relay", url: next });
+    this.broadcastCore({ t: "relay", url: next });
     return { ok: true, relay: this.relayStatus() };
   }
 
@@ -412,9 +412,9 @@ export class Bridge implements ConnectionHost {
     return g.ok;
   }
 
-  /** Open connections whose devices may answer Claude Code permission prompts. */
+  /** Open Wristline connections whose devices may answer Claude Code permission prompts. */
   private permissionAnswerers(): WatchConnection[] {
-    return this.openConns().filter((c) => this.apps.checkOutbound(c.device, "permission.request").ok && this.apps.checkInbound(c.device, "permission.respond").ok);
+    return this.wristlineConns().filter((c) => this.apps.checkOutbound(c.device, "permission.request").ok && this.apps.checkInbound(c.device, "permission.respond").ok);
   }
 
   handshakeFailed(ip: string): void {
@@ -427,7 +427,7 @@ export class Bridge implements ConnectionHost {
     if (conn.device?.app === WRISTLINE_APP_ID) conn.negotiated = implicitWristline();
     // Tell the watch where to find us when it's away from this network (null clears it).
     conn.send({ t: "relay", url: this.state.relayUrl ?? null });
-    for (const p of this.permissions.list()) conn.send(p as unknown as Json);
+    if (conn.device?.app === WRISTLINE_APP_ID) for (const p of this.permissions.list()) conn.send(p as unknown as Json);
   }
 
   closed(conn: WatchConnection): void {
@@ -442,8 +442,22 @@ export class Bridge implements ConnectionHost {
     return [...this.conns].filter((c) => c.isOpen);
   }
 
-  private broadcast(msg: Json): void {
-    for (const c of this.conns) if (c.isOpen) c.send(msg);
+  /** Open connections of Wristline devices: the only audience for the hub's own Wristline traffic. */
+  private wristlineConns(): WatchConnection[] {
+    return this.openConns().filter((c) => c.device?.app === WRISTLINE_APP_ID);
+  }
+
+  /**
+   * Core hub messages (the relay address) to every open connection; mayDeliver() still decides per device.
+   * Never use this for Wristline traffic: an app's definition naming a type is not enough to receive it.
+   */
+  private broadcastCore(msg: Json): void {
+    for (const c of this.openConns()) c.send(msg);
+  }
+
+  /** The hub's Wristline traffic (sessions, prompts, accounts): Wristline devices only, then the scope check. */
+  private broadcastWristline(msg: Json): void {
+    for (const c of this.wristlineConns()) c.send(msg);
   }
 
   message(conn: WatchConnection, m: Json): void {
@@ -823,7 +837,7 @@ export class Bridge implements ConnectionHost {
     if (!rec || !this.insights.enabled) return;
     const ins = await this.insights.ensure(rec);
     const msg = ins ? insightMsg(sessionId, ins, false) : { t: "session.insight", sessionId, summary: this.insights.cached(sessionId)?.summary ?? "", replies: this.insights.cached(sessionId)?.replies ?? [], pending: false, failed: true };
-    for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send(msg);
+    for (const c of this.wristlineConns()) if (c.subs.has(sessionId)) c.send(msg);
   }
 
   /** When a watched session settles (turn over, asks for approval), refresh its insight. */
@@ -831,7 +845,7 @@ export class Bridge implements ConnectionHost {
     const rec = this.store.get(sessionId);
     if (!rec || !this.insights.enabled || this.insights.fresh(rec)) return;
     if (rec.session.status === "working") return; // wait until the turn settles
-    if (![...this.conns].some((c) => c.isOpen && c.subs.has(sessionId))) return;
+    if (!this.wristlineConns().some((c) => c.subs.has(sessionId))) return;
     clearTimeout(this.insightTimers.get(sessionId));
     const t = setTimeout(() => {
       this.insightTimers.delete(sessionId);
