@@ -185,7 +185,7 @@ private fun connectionBanner(c: ConnState, macName: String?): Pair<String, Boole
     val mac = macName ?: "your Mac"
     return when (c) {
         is ConnState.Connected -> null
-        is ConnState.Connecting -> "Connecting to $mac…" to false
+        is ConnState.Connecting -> (if (c.viaRelay) "Reaching $mac through your relay…" else "Connecting to $mac…") to false
         is ConnState.AwaitingMac -> "Pairing…" to false
         is ConnState.Retrying -> "Can't reach $mac. Trying again…" to false
         is ConnState.Failed -> when (c.reason) {

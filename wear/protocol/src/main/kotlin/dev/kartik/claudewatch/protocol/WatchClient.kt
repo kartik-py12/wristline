@@ -44,6 +44,8 @@ data class Credentials(
     val bridgeName: String,
     val host: String,
     val port: Int,
+    /** Optional relay the Mac told us about (docs/RELAY.md), used when [host] can't be reached. */
+    val relayUrl: String? = null,
 ) {
     val target get() = HostPort(host, port)
 }
@@ -71,10 +73,10 @@ enum class FailReason {
 
 sealed interface ConnState {
     data object Idle : ConnState
-    data class Connecting(val target: HostPort, val attempt: Int) : ConnState
+    data class Connecting(val target: HostPort, val attempt: Int, val viaRelay: Boolean = false) : ConnState
     /** Pair mode: our confirm is sent; the Mac holds the line until the user types the code. */
     data class AwaitingMac(val target: HostPort, val macName: String) : ConnState
-    data class Connected(val target: HostPort, val bridgeId: String, val bridgeName: String) : ConnState
+    data class Connected(val target: HostPort, val bridgeId: String, val bridgeName: String, val viaRelay: Boolean = false) : ConnState
     /** Auth mode lost the connection and will retry at [retryAtMs]. */
     data class Retrying(val target: HostPort, val retryAtMs: Long, val reason: FailReason, val message: String) : ConnState
     /** Stopped for good until the user acts. */
@@ -131,7 +133,7 @@ class WatchClient(
      */
     fun pair(target: HostPort, code: PairingCode, onPaired: suspend (Credentials) -> Unit) {
         restart {
-            when (val out = runOnce(target, Mode.Pair(code), attempt = 0)) {
+            when (val out = runOnce(direct(target), Mode.Pair(code), attempt = 0)) {
                 is Outcome.Paired -> {
                     onPaired(out.credentials)
                     authLoop(out.credentials)
@@ -191,12 +193,38 @@ class WatchClient(
         job = scope.launch(block = block)
     }
 
+    /** Where one attempt dials: the Mac directly, or the relay (docs/RELAY.md). */
+    private data class Endpoint(val target: HostPort, val url: String, val viaRelay: Boolean)
+
+    private fun direct(target: HostPort) = Endpoint(target, "ws://${target.urlHost}:${target.port}/v1", viaRelay = false)
+
+    private fun endpoints(creds: Credentials, preferRelay: Boolean): List<Endpoint> {
+        val d = direct(creds.target)
+        val relay = creds.relayUrl
+            ?.takeIf { Relay.check(it) == null }
+            ?.let { url -> Relay.hostPort(url)?.let { Endpoint(it, Relay.joinUrl(url, creds), viaRelay = true) } }
+            ?: return listOf(d)
+        return if (preferRelay) listOf(relay, d) else listOf(d, relay)
+    }
+
+    /** Last route that worked, tried first next time so a watch on LTE doesn't wait for wifi first. */
+    @Volatile private var preferRelay = false
+
     private suspend fun authLoop(creds: Credentials) {
         currentCreds = creds
         var attempt = 0
         while (currentCoroutineContext().isActive) {
-            val out = runOnce(creds.target, Mode.Auth(creds), attempt)
-            if (out !is Outcome.Ended) return
+            val c = currentCreds ?: creds
+            var last: Outcome.Ended? = null
+            for (ep in endpoints(c, preferRelay)) {
+                val out = runOnce(ep, Mode.Auth(c), attempt)
+                if (out !is Outcome.Ended) return
+                last = out
+                if (out.wasEstablished) preferRelay = ep.viaRelay
+                // Stop on a fatal answer or after a connection that worked; otherwise try the other route now.
+                if (out.fatal || out.wasEstablished) break
+            }
+            val out = last ?: return
             if (out.fatal) {
                 _state.value = ConnState.Failed(out.reason, out.message)
                 return
@@ -204,9 +232,19 @@ class WatchClient(
             attempt = if (out.wasEstablished) 0 else attempt + 1
             val base = (timings.backoffInitialMs shl attempt.coerceAtMost(5)).coerceAtMost(timings.backoffMaxMs)
             val wait = if (attempt == 0) timings.backoffInitialMs else base / 2 + Random.nextLong(base / 2 + 1)
-            _state.value = ConnState.Retrying(creds.target, now() + wait, out.reason, out.message)
+            _state.value = ConnState.Retrying(c.target, now() + wait, out.reason, out.message)
             log("reconnect in ${wait}ms after ${out.reason}: ${out.message}")
             withTimeoutOrNull(wait) { wake.receive() }
+        }
+    }
+
+    /** The Mac said where its relay is: use it from the next attempt on (the app also saves it). */
+    private fun onRelayInfo(url: String?) {
+        val c = currentCreds ?: return
+        val clean = url?.takeIf { Relay.check(it) == null }
+        if (c.relayUrl != clean) {
+            currentCreds = c.copy(relayUrl = clean)
+            if (clean == null) preferRelay = false
         }
     }
 
@@ -257,13 +295,19 @@ class WatchClient(
         }
     }
 
-    private suspend fun runOnce(target: HostPort, mode: Mode, attempt: Int): Outcome = coroutineScope {
+    private suspend fun runOnce(endpoint: Endpoint, mode: Mode, attempt: Int): Outcome = coroutineScope {
+        val target = endpoint.target
         val pairMode = mode is Mode.Pair
         fun ended(reason: FailReason, msg: String, fatal: Boolean = pairMode, established: Boolean = false) =
             Outcome.Ended(reason, msg, fatal, established)
 
-        _state.value = ConnState.Connecting(target, attempt)
-        withContext(Dispatchers.IO) { hostCheck(target) }?.let { return@coroutineScope ended(FailReason.NOT_ALLOWED, it, fatal = true) }
+        _state.value = ConnState.Connecting(target, attempt, endpoint.viaRelay)
+        if (endpoint.viaRelay) {
+            // The relay's own check (wss, or ws only to a local address) replaces the LAN host policy.
+            Relay.check(endpoint.url)?.let { return@coroutineScope ended(FailReason.NOT_ALLOWED, it) }
+        } else {
+            withContext(Dispatchers.IO) { hostCheck(target) }?.let { return@coroutineScope ended(FailReason.NOT_ALLOWED, it, fatal = true) }
+        }
 
         val http = try {
             httpClientFor(target)
@@ -272,7 +316,7 @@ class WatchClient(
         }
 
         val events = Channel<WsEvent>(Channel.UNLIMITED)
-        val request = Request.Builder().url("ws://${target.urlHost}:${target.port}/v1").build()
+        val request = Request.Builder().url(endpoint.url).build()
         val ws = http.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) { events.trySend(WsEvent.Open) }
             override fun onMessage(webSocket: WebSocket, text: String) { events.trySend(WsEvent.Text(text)) }
@@ -390,8 +434,8 @@ class WatchClient(
                                 } else {
                                     rs.established = true
                                     conn.ready = true
-                                    _state.value = ConnState.Connected(target, bh.bridgeId, bh.name)
-                                    log("connected to ${bh.name}")
+                                    _state.value = ConnState.Connected(target, bh.bridgeId, bh.name, endpoint.viaRelay)
+                                    log("connected to ${bh.name}${if (endpoint.viaRelay) " through the relay" else ""}")
                                 }
                             }
                             else -> { conn.close(1002, "unexpected text"); return@coroutineScope ended(FailReason.PROTOCOL, "unexpected ${obj.str("t")}") }
@@ -427,12 +471,15 @@ class WatchClient(
                                 ),
                             )
                         }
+                        if (msg is Inbound.RelayInfo) onRelayInfo(msg.url)
                         msg.replyTo?.let { pending.remove(it)?.complete(msg) }
                         _incoming.emit(msg)
                     }
 
                     is WsEvent.Closed -> return@coroutineScope when {
                         !opened -> ended(FailReason.UNREACHABLE, "Mac closed the connection")
+                        endpoint.viaRelay && ev.code == RELAY_MAC_OFFLINE -> ended(FailReason.UNREACHABLE, "Your Mac isn't connected to the relay")
+                        endpoint.viaRelay && ev.code == RELAY_MAC_TIMEOUT -> ended(FailReason.TIMEOUT, "Your Mac didn't answer through the relay")
                         pairMode && keys != null -> ended(FailReason.CLOSED, "The Mac closed the pairing connection. Is the pairing window still open?")
                         else -> ended(FailReason.CLOSED, "closed (${ev.code}) ${ev.reason}".trim(), established = rs.established)
                     }
@@ -460,6 +507,10 @@ class WatchClient(
     }
 
     companion object {
+        /** Relay close codes (docs/RELAY.md). */
+        const val RELAY_MAC_OFFLINE = 4404
+        const val RELAY_MAC_TIMEOUT = 4408
+
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS) // the pairing hold can last minutes

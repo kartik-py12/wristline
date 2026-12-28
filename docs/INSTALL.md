@@ -230,26 +230,19 @@ wristline unpair <id>      # revoke one (lost or replaced watch)
 
 ---
 
-## 6. Away from home over LTE (optional, read before trying)
+## 6. Away from home (optional)
 
 **Do not forward port 47821 on your router.** That would put the bridge on the public internet.
 
-The normal plan for this is a private overlay network such as **Tailscale**. The watch app already accepts any `host:port`, so a Tailscale IP (`100.x.y.z:47821`) or MagicDNS name (`your-mac.tailnet-name.ts.net:47821`) would work with no change to the bridge. Install Tailscale on the Mac from <https://tailscale.com/download> and sign in.
+Use the Wristline relay instead: a small service you host that both the Mac and the watch dial out to. It only joins the two connections, and everything through it stays end-to-end encrypted. Setup, design and what it can and can't see: [RELAY.md](RELAY.md).
 
-**The catch: there is no Tailscale app for Wear OS as of December 2026.** Tailscale's supported-platform list covers Android phones, tablets and TV, not watches. Wear OS support is an open feature request (tailscale/tailscale issue #3972). People who sideloaded the phone app onto Galaxy and Pixel watches report that it crashes on launch, which points to Wear OS lacking the VPN service the app needs.
+```bash
+wristline relay set wss://relay.example.com   # on the Mac, once
+```
 
-Realistic options today:
+Then connect the watch once on your home Wi-Fi so it learns the relay address. After that it reaches the Mac directly at home and through the relay everywhere else. Pairing always happens on your own network.
 
-1. **Use it at home or office Wi-Fi only.** This is what the app is built for today.
-2. **Join the watch to a Wi-Fi network that can reach the Mac**, for example the office Wi-Fi if the Mac is there.
-3. **Future work (needs code changes, not just setup):**
-   - Embed a userspace Tailscale client in the watch app, so it joins your tailnet with no VPN service.
-   - Or add a relay both sides dial out to, such as a small server on your tailnet or a tunnel service, with `wss://` support in the app.
-
-   The protocol's own encryption and pairing would still protect the traffic, but neither is built yet.
-4. **Bluetooth through your phone:** if your phone runs Tailscale, the watch's internet traffic may or may not go through the phone's VPN. This is untested; don't rely on it.
-
-If you add a manual address in the app, it is the same flow as on Wi-Fi: **manual address**, then `100.x.y.z:47821`. An already-paired watch reconnects with its stored secret and needs no new pairing.
+There is still no Tailscale app for Wear OS (tailscale/tailscale issue #3972), so Tailscale only helps if the watch and the Mac are on the same Wi-Fi anyway.
 
 ---
 

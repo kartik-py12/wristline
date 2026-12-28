@@ -161,4 +161,48 @@ class WatchClientIntegrationTest {
         client.connect(Credentials("d", B64.encode(ByteArray(32)), "a1b2c3d4", "Mac", "8.8.8.8", 47821))
         assertEquals(FailReason.NOT_ALLOWED, client.await<ConnState.Failed>().reason)
     }
+
+    @Test fun fallsBackToRelayWhenTheMacIsUnreachable() = runBlocking {
+        val client = client()
+        val creds = pairedCreds(client)
+        client.disconnect()
+        // The Mac's LAN address doesn't answer (watch on LTE); the relay does.
+        val away = creds.copy(port = 1, relayUrl = "ws://127.0.0.1:${bridge.port}")
+        client.connect(away)
+        val st = client.await<ConnState.Connected>()
+        assertTrue(st.viaRelay)
+        assertEquals("/v1/join/${Relay.room(creds)}", bridge.relayJoins.last())
+        bridge.awaitLive()
+        assertTrue(client.request { Out.ping(it) } is Inbound.Pong)
+        client.disconnect()
+    }
+
+    @Test fun relayMessageReachesTheApp() = runBlocking {
+        val client = client()
+        pairedCreds(client)
+        val conn = bridge.awaitLive()
+        val seen = async { withTimeout(3_000) { client.incoming.first { it is Inbound.RelayInfo } } }
+        conn.send(buildJsonObject { put("t", "relay"); put("url", "wss://relay.example.com") })
+        assertEquals("wss://relay.example.com", (seen.await() as Inbound.RelayInfo).url)
+        client.disconnect()
+    }
+
+    @Test fun bothRoutesDownKeepsRetrying() = runBlocking {
+        val client = client()
+        // No relay server at all on this port: unreachable on both routes, still retrying.
+        client.connect(Credentials("d", B64.encode(ByteArray(32)), "a1b2c3d4", "Mac", "127.0.0.1", 1, relayUrl = "ws://127.0.0.1:2"))
+        assertEquals(FailReason.UNREACHABLE, client.await<ConnState.Retrying>().reason)
+        client.disconnect()
+    }
+
+    @Test fun publicPlainRelayIsIgnored() = runBlocking {
+        val client = client()
+        val creds = pairedCreds(client)
+        client.disconnect()
+        bridge.relayJoins.clear()
+        client.connect(creds.copy(port = 1, relayUrl = "ws://8.8.8.8:80"))
+        client.await<ConnState.Retrying>()
+        assertTrue(bridge.relayJoins.isEmpty())
+        client.disconnect()
+    }
 }
