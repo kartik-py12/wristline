@@ -12,6 +12,9 @@ reading and note it in your part's README.
   `v=1`, `id=<bridgeId, 8 hex chars>`, `name=<Mac display name>`.
 - Fallback: the watch lets the user type `host:port` (for Tailscale, use the Mac's
   Tailscale IP or MagicDNS name; same protocol, nothing else changes).
+- Away from the local network, the same WebSocket can run through an optional relay that both
+  sides dial out to (wss). The relay splices the two sockets; the handshake and frames below
+  are unchanged and it can't read them. Pairing is refused over a relay. See docs/RELAY.md.
 - Bridge also listens on `127.0.0.1:47822` (HTTP, localhost only) for Claude Code hooks.
   Never bind the hook port to anything but loopback.
 

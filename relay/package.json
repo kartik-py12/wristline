@@ -1,0 +1,27 @@
+{
+  "name": "wristline-relay",
+  "version": "0.1.0",
+  "description": "Optional, self-hostable relay that lets the Wristline watch reach its Mac from any network. Sees only end-to-end encrypted frames.",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "bin": {
+    "wristline-relay": "dist/src/main.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "node dist/src/main.js",
+    "test": "npm run build && node --test dist/test/*.test.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/ws": "^8.18.0",
+    "typescript": "^5.9.0"
+  }
+}

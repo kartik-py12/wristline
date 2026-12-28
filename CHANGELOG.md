@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Relay
+
+- New optional `relay/` service for using the watch away from the Mac's Wi-Fi. Both sides dial out to it over wss, and it only joins sockets that are already end-to-end encrypted. Self-hosted with Docker or Node; design and threat model in docs/RELAY.md.
+
 ### Mac bridge
 
 - `wristline service install` runs the bridge as a login item that starts by itself and restarts if it stops, so the watch can always connect without anyone typing `wristline start`. Also `service status`, `restart` and `uninstall`, and `--keep-awake` to stop idle sleep while it runs. It replaces the hand-written launchd steps in the install guide.
