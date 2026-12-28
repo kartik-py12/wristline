@@ -101,7 +101,7 @@ fun SettingsScreen(graph: AppGraph, onEditReplies: () -> Unit, onPairNew: () -> 
             }
             item {
                 Text(
-                    "To also forget this watch on the Mac, remove it in the bridge's device list.",
+                    "Unpairing also makes the Mac forget this watch: now if it's connected, otherwise the next time the watch can reach it.",
                     color = Cw.TextFaint, fontSize = 10.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }

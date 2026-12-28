@@ -41,6 +41,14 @@ permission prompts or can answer them, and only `sessions.read` devices see sess
 from before scopes existed are migrated to Wristline with every Wristline scope. See PROTOCOL.md
 section 4a.
 
+## Revocation
+
+Unpairing on the watch makes the Mac forget it too: right away over the live connection
+(`device.unpair`), or later with a one-way revoke token if the Mac can't be reached. The watch
+deletes its secret at once; the token it keeps can only delete its own record on the Mac, never
+log in. On the Mac, `wristline devices revoke <id>` works whether or not the device is around, and
+`wristline devices` flags devices not seen for 90 days. See PROTOCOL.md section 2a.
+
 ## Known issues
 
 These are open and tracked; fixes are planned.

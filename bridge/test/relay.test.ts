@@ -9,7 +9,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { checkRelayUrl, relayHostKey, relayRoom } from "../src/relay.js";
-import { FakeWatch, HandshakeError, generateCode, type WatchCreds } from "./fake-watch.js";
+import { FakeWatch, HandshakeError, generateCode, revokeTokenFor, sendRevoke, type WatchCreds } from "./fake-watch.js";
 import { ROOT, startBridge, waitFor, type TestBridge } from "./helpers.js";
 
 const RELAY_MAIN = path.join(ROOT, "..", "relay", "dist", "src", "main.js");
@@ -133,5 +133,27 @@ test("relay: a relay that is down is reported as an error and retried", async (t
     assert.ok(r.error, "an error message is reported");
   } finally {
     await tb.bridge.stop();
+  }
+});
+
+test("relay: a device that already deleted its secret revokes itself through the relay with its kept room and token", async (t) => {
+  if (!fs.existsSync(RELAY_MAIN)) return t.skip("build relay/ first");
+  const relay = await startRelay();
+  const tb = await startBridge();
+  try {
+    const local = await pairWatch(tb);
+    const creds = local.creds!;
+    local.close();
+    await tb.ctl("POST", "/control/relay", { url: relay.url });
+    await waitFor(async () => (await tb.ctl("GET", "/control/relay")).state === "online", 5000, "relay online");
+    // What the watch keeps after a local unpair: the room (not secret-equivalent) and the revoke token.
+    const keptUrl = joinUrl(relay.url, creds);
+    const token = revokeTokenFor(creds);
+    const ans = await sendRevoke(keptUrl, creds.deviceId, token);
+    assert.deepEqual(ans, { t: "revoked", deviceId: creds.deviceId });
+    assert.equal((await tb.ctl("GET", "/control/devices")).devices.length, 0);
+  } finally {
+    await tb.bridge.stop();
+    relay.proc.kill();
   }
 });

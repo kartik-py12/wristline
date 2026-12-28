@@ -183,6 +183,8 @@ sealed interface Inbound {
     data class Paired(val deviceId: String, val deviceSecret: ByteArray, val bridgeId: String, val name: String) : Inbound
     /** Where to find the Mac when it can't be reached directly (docs/RELAY.md); null = no relay. */
     data class RelayInfo(val url: String?) : Inbound
+    /** The Mac forgot this watch after our `device.unpair` (PROTOCOL.md 2a). */
+    data class DeviceUnpaired(val id: String?, val ok: Boolean) : Inbound { override val replyTo get() = id }
     data class Unknown(val type: String, val raw: JsonObject) : Inbound
 }
 
@@ -264,6 +266,7 @@ object Wire {
                     bridgeId = o.reqStr("bridgeId"),
                     name = o.str("name") ?: "Mac",
                 )
+                "device.unpaired" -> Inbound.DeviceUnpaired(o.str("id"), o.bool("ok") ?: false)
                 "relay" -> Inbound.RelayInfo(o.str("url")?.trim()?.takeIf { it.isNotEmpty() })
                 else -> Inbound.Unknown(t, o)
             }
@@ -333,6 +336,8 @@ object Out {
     }
     fun sttAudio(streamId: String, pcm16le: ByteArray) = msg("stt.audio") { put("streamId", streamId); put("data", B64.encode(pcm16le)) }
     fun sttStop(streamId: String) = msg("stt.stop") { put("streamId", streamId) }
+    /** Ask the Mac to forget this watch now (PROTOCOL.md 2a). */
+    fun deviceUnpair(id: String) = msg("device.unpair") { put("id", id) }
 
     private inline fun msg(t: String, crossinline body: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit): JsonObject =
         buildJsonObject { put("t", t); body() }

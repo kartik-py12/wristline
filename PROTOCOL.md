@@ -46,6 +46,33 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
    `{"t":"paired","deviceId":"<uuid>","deviceSecret":"<b64 32B random>","bridgeId":"...","name":"..."}`.
    The watch stores deviceId + deviceSecret + bridgeId + last host (encrypted at rest, Android Keystore).
 
+### 2a. Unpairing and revoke tokens
+
+Unpairing works from either side, and the Mac always ends up forgetting the device.
+
+- **Device connected:** it sends `{"t":"device.unpair","id"}` (encrypted, any app, no scope
+  needed). The bridge answers `{"t":"device.unpaired","id","ok":true}`, deletes the record,
+  updates the relay's host keys, and closes every connection of that device (code 1000).
+- **Device not connected:** it deletes its `deviceSecret` at once and keeps only
+  `{bridgeId, deviceId, revokeToken, last host:port, relay URL, relay room}`. The relay room is
+  what the relay already sees, not a secret. On its next contact (LAN or relay) it sends, as the
+  **first frame instead of `hello`**, the plaintext text frame
+  `{"t":"revoke","v":1,"deviceId":"<id>","token":"<b64 32B>"}`.
+  - The bridge recomputes the token from its record and compares in constant time.
+  - Match, or no such device (revoking is idempotent): `{"t":"revoked","deviceId"}`, record deleted, close 1000.
+  - Mismatch: `{"t":"error","code":"bad_token"}`, close, counted as a failed handshake for rate limiting.
+  - Accepted through the relay too (unlike pairing).
+- Token derivation (the token can delete the record but can't authenticate, and nothing derives
+  the secret from it):
+  - `revokeKey = HKDF-SHA256(ikm = deviceSecret, salt = "wristline revoke v1", info = "revoke", L = 32)`
+  - `revokeToken = HMAC-SHA256(revokeKey, deviceId as ASCII)`
+  - Test vector: deviceSecret = 32 bytes of `0x07`, deviceId `d1` →
+    `6f6a160ff3f365569a8677fa26882b37de624cafcdcda6ae41beec7722e6aab3`
+- **On the Mac:** `wristline devices revoke <id>` (or `wristline unpair <id>`). The device gets
+  `bad_device` on its next auth.
+- **Stale devices:** `wristline devices` shows each device's app, scopes and last seen, and flags
+  devices unseen for 90 days (also logged at `wristline start`). Nothing is removed automatically.
+
 ### Pairing UX (the code is shown on the WATCH and typed on the MAC)
 
 - User runs `wristline pair` on the Mac. It opens a pairing window (5 minutes) and prints
@@ -86,6 +113,7 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 | `stt.stop` | `streamId` | final `stt.result` then `stt.end` |
 | `accounts.list` | `id` | `accounts` |
 | `account.switch` | `id, accountId, move?: sessionId[]` | `ack {id, ok, error?, moved: [{sessionId, ok, error?}]}` |
+| `device.unpair` | `id` | `device.unpaired {id, ok}`, then the bridge forgets the device and closes (section 2a) |
 
 ### Bridge -> watch
 | t | fields |
@@ -164,8 +192,8 @@ The bridge is a hub that can serve more than one app. Wristline is the built-in 
 - Records written before apps existed have no `app`: the bridge treats them as `app: "wristline"`
   with every Wristline scope and writes that back. Old watches keep working unchanged.
 - The bridge checks every message in both directions:
-  - **Core messages** work for any authenticated device: inbound `ping`; outbound `pong`, `ack`,
-    `error`, `paired`.
+  - **Core messages** work for any authenticated device: inbound `ping`, `device.unpair`;
+    outbound `pong`, `ack`, `error`, `paired`, `device.unpaired`.
   - `relay` (outbound) is sent only to devices whose app may use the relay (Wristline: yes).
   - Anything else must be a type the device's app declares for that direction **and** match a
     pattern of one of the device's scopes. A pattern is an exact type or a prefix ending in `*`.

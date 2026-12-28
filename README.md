@@ -76,7 +76,7 @@ In plain words:
 - **Encryption.** Every connection does a fresh ECDH (P-256) key exchange, mixed with the pairing code or the watch's own 32-byte secret. After a short hello, every message both ways is encrypted and authenticated with AES-256-GCM, with strict counters so replayed or reordered frames close the connection.
 - **Hook port bound to localhost.** Port 47822 listens on `127.0.0.1` only and needs a per-start token, so nothing on your network can reach it.
 - **Deepgram key stays on the Mac** (in the Keychain). The watch never sees it.
-- **Secrets at rest.** The watch keeps its secret encrypted with an Android Keystore key; the bridge keeps its state in `~/.claude-watch` with owner-only permissions. Revoke a lost watch with `wristline unpair <id>`.
+- **Secrets at rest.** The watch keeps its secret encrypted with an Android Keystore key; the bridge keeps its state in `~/.claude-watch` with owner-only permissions. Unpairing on the watch makes the Mac forget it too; revoke a lost watch from the Mac with `wristline devices revoke <id>`.
 
 What is **not** protected:
 

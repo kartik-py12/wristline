@@ -61,8 +61,8 @@ watch can't connect.
 | `wristline relay [set <wss://url> \| off]` | Connects to your self-hosted relay so watches reach this Mac from any network; shows its state without arguments. See [docs/RELAY.md](../docs/RELAY.md). |
 | `wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
 | `wristline pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
-| `wristline devices` | Lists paired devices with their app and scopes (works with the bridge stopped too). |
-| `wristline unpair <deviceId>` | Forgets a watch and drops its connection. |
+| `wristline devices` | Lists paired devices with their app, scopes and last seen, and flags ones not seen for 90 days (works with the bridge stopped too). |
+| `wristline devices revoke <deviceId>` | Forgets a device and drops its connection; its secret stops working at once. `wristline unpair <deviceId>` does the same. |
 | `wristline install-hooks [--yes] [--settings <file>] [--absolute]` | Adds hook entries that run `claude-watch hook <Event>`. Merges with your existing hooks, prints a diff, asks y/N, writes a timestamped backup next to the file. `--absolute` writes the full node + script path instead of relying on `PATH`. |
 | `wristline uninstall-hooks [--yes] [--settings <file>]` | Removes only the Wristline entries. |
 | `claude-watch hook <Event>` | Run by Claude Code. Reads the hook JSON on stdin, adds `$TMUX_PANE`, POSTs it to the bridge, exits 0 at once if the bridge is down. For `PermissionRequest` it waits for the watch's answer. |
@@ -167,7 +167,7 @@ Lower the wait if you often sit at the terminal: `wristline start --permission-t
   pairing, the watch gets a random 32‑byte device secret; later connections prove knowledge of it the same way.
 - **Every message** after the handshake is encrypted and authenticated (AES‑256‑GCM, separate keys per
   direction, strict message counters so replayed or reordered frames close the connection). TLS isn't needed.
-- **Only paired watches** can see sessions or send prompts. Remove one with `wristline unpair`.
+- **Only paired watches** can see sessions or send prompts. Remove one with `wristline devices revoke <id>`, or unpair on the watch (the Mac forgets it too).
 - **Scopes:** each paired device belongs to one app and holds scopes; the bridge checks them on every
   message both ways. Only a device with `permissions.answer` sees or answers permission prompts.
 - **The hook/CLI port** listens on `127.0.0.1` only, and every request must carry a random token the bridge

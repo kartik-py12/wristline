@@ -41,6 +41,8 @@ class FakeBridge {
     val connections = CopyOnWriteArrayList<Conn>()
     /** Paths of sockets that came in as relay joins (/v1/join/<room>): this fake doubles as a relay. */
     val relayJoins = CopyOnWriteArrayList<String>()
+    /** Device ids removed by a revoke first frame. */
+    val revoked = CopyOnWriteArrayList<String>()
 
     val host: String get() = server.hostName
     val port: Int get() = server.port
@@ -81,6 +83,7 @@ class FakeBridge {
         private var watchPub = ByteArray(0)
         private var watchNonce = ByteArray(0)
         private var deviceSecret: ByteArray? = null
+        private var deviceId: String? = null
         private val kp = P256.generateKeyPair(random)
         private val pub = P256.rawPublic(kp.public)
         private val nonce = ByteArray(16).also(random::nextBytes)
@@ -100,11 +103,25 @@ class FakeBridge {
                     watchPub = B64.decode(o.str("pub")!!)
                     watchNonce = B64.decode(o.str("nonce")!!)
                     if (mode == "pair" && !pairingOpen) return fail("not_pairing")
-                    if (mode == "auth") deviceSecret = devices[o.str("deviceId")] ?: return fail("bad_device")
+                    if (mode == "auth") {
+                        deviceId = o.str("deviceId")
+                        deviceSecret = devices[deviceId] ?: return fail("bad_device")
+                    }
                     ws.send(Wire.encode(buildJsonObject {
                         put("t", "hello"); put("v", 1); put("bridgeId", bridgeId); put("name", name)
                         put("pub", B64.encode(pub)); put("nonce", B64.encode(nonce))
                     }))
+                }
+                "revoke" -> {
+                    // PROTOCOL.md 2a: delete the record if the token matches; unknown ids are already gone.
+                    val id = o.str("deviceId")!!
+                    val secret = devices[id]
+                    val ok = secret == null || HmacSha256.equalsConstantTime(Revoke.token(secret, id), B64.decode(o.str("token")!!))
+                    if (!ok) return fail("bad_token")
+                    devices.remove(id)
+                    revoked += id
+                    ws.send(Wire.encode(buildJsonObject { put("t", "revoked"); put("deviceId", id) }))
+                    ws.close(1000, "revoked")
                 }
                 "confirm" -> {
                     val mac = B64.decode(o.str("mac")!!)
@@ -125,6 +142,7 @@ class FakeBridge {
                 val id = UUID.randomUUID().toString()
                 val s = ByteArray(32).also(random::nextBytes)
                 devices[id] = s
+                deviceId = id
                 send(buildJsonObject { put("t", "paired"); put("deviceId", id); put("deviceSecret", B64.encode(s)); put("bridgeId", bridgeId); put("name", name) })
             }
         }
@@ -148,6 +166,11 @@ class FakeBridge {
             received += o
             val id = o.str("id")
             when (o.str("t")) {
+                "device.unpair" -> {
+                    deviceId?.let { devices.remove(it) }
+                    send(buildJsonObject { put("t", "device.unpaired"); put("id", id); put("ok", true) })
+                    ws.close(1000, "unpaired")
+                }
                 "ping" -> if (answerPings) send(buildJsonObject { put("t", "pong"); put("id", id) })
                 "sessions.list" -> send(buildJsonObject { put("t", "sessions"); put("id", id); put("sessions", buildJsonArray { sessions.forEach { add(it) } }) })
                 "session.subscribe" -> send(buildJsonObject {

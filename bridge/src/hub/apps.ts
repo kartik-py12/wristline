@@ -36,9 +36,9 @@ export interface AppDefinition {
 }
 
 /** Core messages any authenticated device may send, whatever its app or scopes. */
-export const CORE_INBOUND: ReadonlySet<string> = new Set(["ping"]);
+export const CORE_INBOUND: ReadonlySet<string> = new Set(["ping", "device.unpair"]);
 /** Core messages the hub may send to any authenticated device. */
-export const CORE_OUTBOUND: ReadonlySet<string> = new Set(["pong", "ack", "error", "paired"]);
+export const CORE_OUTBOUND: ReadonlySet<string> = new Set(["pong", "ack", "error", "paired", "device.unpaired"]);
 /** The relay address announcement: core, but only for devices whose app may use the relay. */
 export const RELAY_INFO = "relay";
 

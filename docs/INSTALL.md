@@ -210,7 +210,7 @@ Manage paired watches:
 
 ```bash
 wristline devices          # list paired watches and their IDs
-wristline unpair <id>      # revoke one (lost or replaced watch)
+wristline devices revoke <id>   # revoke one (lost or replaced watch)
 ```
 
 ---
@@ -295,7 +295,7 @@ There is still no Tailscale app for Wear OS (tailscale/tailscale issue #3972), s
 - **What's encrypted:** after a short hello, every message between watch and Mac is encrypted and authenticated with AES-256-GCM. The keys come from a fresh key exchange (ECDH P-256) on every connection, combined with the pairing code (first time) or a per-watch secret (afterwards). Frames are numbered, so a recorded message can't be replayed. Someone sniffing your Wi-Fi sees that a watch is talking to your Mac, plus the device and Mac names in the hello. They never see sessions, prompts, code or audio.
 - **What the pairing code protects against:** someone else on your Wi-Fi connecting their own copy of the app. The code is shown only on *your* watch and typed only on *your* Mac. An attacker gets 3 guesses per 5-minute window against 100 million codes, and only while you have `wristline pair` running. Outside a pairing window, unpaired devices are refused.
 - **Treat a paired watch like a key to your terminal.** It can approve tool runs and send prompts to Claude on your Mac. Keep a screen lock on the watch.
-- **Lost or sold watch:** on the Mac, `wristline devices`, then `wristline unpair <id>`. Its secret stops working immediately. Uninstalling the app or factory-resetting the watch also wipes the secret, which is stored in the Android Keystore.
+- **Lost or sold watch:** on the Mac, `wristline devices`, then `wristline devices revoke <id>`. Its secret stops working immediately. Unpairing on the watch also makes the Mac forget it, at once or the next time the watch reaches the Mac. Uninstalling the app or factory-resetting the watch also wipes the secret, which is stored in the Android Keystore.
 - **Hook port:** `47822` is bound to `127.0.0.1` only. Nothing on the network can reach it, only programs on your Mac.
 - **Deepgram key:** stays in the Mac's Keychain. The watch never sees it. Audio goes watch → Mac (encrypted as above) → Deepgram (TLS).
 - **adb:** a debug backdoor while it's on. Turn it off after installing (2.4).

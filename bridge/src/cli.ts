@@ -11,6 +11,7 @@ import { runHook } from "./hookClient.js";
 import { editHooks } from "./hooksInstall.js";
 import { log } from "./log.js";
 import { loadState, saveState } from "./state.js";
+import { isStale } from "./hub/revoke.js";
 import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
@@ -30,8 +31,10 @@ Usage:
                                   Use a self-hosted relay so the watch reaches this Mac from any
                                   network (docs/RELAY.md). Without arguments: show its state
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
-  wristline devices            List paired devices with their app and scopes
-  wristline unpair <deviceId>  Forget a watch
+  wristline devices            List paired devices with their app, scopes and last seen
+  wristline devices revoke <deviceId>
+                                  Forget a device; its secret stops working at once
+  wristline unpair <deviceId>  Same as devices revoke
   wristline install-hooks [--yes] [--settings <file>] [--absolute]
   wristline uninstall-hooks [--yes] [--settings <file>]
   claude-watch hook <Event>       (run by Claude Code) forward a hook event to the bridge
@@ -165,13 +168,19 @@ async function cmdPair(): Promise<number> {
   }
 }
 
-async function cmdDevices(): Promise<number> {
+async function cmdDevices(args: string[]): Promise<number> {
+  const sub = args[0] ?? "list";
+  if (sub === "revoke" || sub === "remove") return cmdUnpair(args.slice(1));
+  if (sub !== "list") {
+    console.error("Usage: wristline devices [list | revoke <deviceId>]");
+    return 1;
+  }
   let devices: any[];
   try {
     devices = (await request("GET", "/control/devices")).devices;
   } catch (e) {
     if (!(e instanceof BridgeDown)) throw e;
-    devices = loadState().devices.map((d) => ({ ...d, connected: false, deviceSecret: undefined }));
+    devices = loadState().devices.map((d) => ({ ...d, connected: false, stale: isStale(d), deviceSecret: undefined }));
   }
   if (!devices.length) {
     console.log("No paired watches. Pair one with: wristline pair");
@@ -180,6 +189,7 @@ async function cmdDevices(): Promise<number> {
   for (const d of devices) {
     console.log(`${d.deviceId}  ${d.deviceName}  [${d.app ?? "wristline"}]  paired ${ago(d.pairedAt)}  last seen ${ago(d.lastSeenAt)}${d.connected ? "  (connected)" : ""}`);
     if (Array.isArray(d.scopes)) console.log(`    scopes: ${d.scopes.join(", ") || "(none)"}`);
+    if (d.stale) console.log(`    not seen for over 90 days. If it's lost or gone: wristline devices revoke ${d.deviceId}`);
   }
   return 0;
 }
@@ -187,7 +197,7 @@ async function cmdDevices(): Promise<number> {
 async function cmdUnpair(args: string[]): Promise<number> {
   const id = args[0];
   if (!id) {
-    console.error("Usage: wristline unpair <deviceId>   (see: wristline devices)");
+    console.error("Usage: wristline devices revoke <deviceId>   (see: wristline devices)");
     return 1;
   }
   let ok: boolean;
@@ -201,7 +211,7 @@ async function cmdUnpair(args: string[]): Promise<number> {
     ok = st.devices.length !== n;
     if (ok) saveState(st);
   }
-  console.log(ok ? `Unpaired ${id}.` : `No paired watch with id ${id}.`);
+  console.log(ok ? `Revoked ${id}. Its secret no longer works on this Mac.` : `No paired device with id ${id}.`);
   return ok ? 0 : 1;
 }
 
@@ -454,7 +464,7 @@ async function main(): Promise<number> {
     case "pair":
       return cmdPair();
     case "devices":
-      return cmdDevices();
+      return cmdDevices(args);
     case "unpair":
       return cmdUnpair(args);
     case "install-hooks":
