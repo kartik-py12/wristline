@@ -10,7 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { checkRelayUrl, relayHostKey, relayRoom } from "../src/relay.js";
 import { FakeWatch, HandshakeError, generateCode, revokeTokenFor, sendRevoke, type WatchCreds } from "./fake-watch.js";
-import { ROOT, startBridge, waitFor, type TestBridge } from "./helpers.js";
+import { EXAMPLE_APP, ROOT, newDevice, seedState, sleep, startBridge, tmpDir, waitFor, type TestBridge } from "./helpers.js";
 
 const RELAY_MAIN = path.join(ROOT, "..", "relay", "dist", "src", "main.js");
 
@@ -152,6 +152,40 @@ test("relay: a device that already deleted its secret revokes itself through the
     const ans = await sendRevoke(keptUrl, creds.deviceId, token);
     assert.deepEqual(ans, { t: "revoked", deviceId: creds.deviceId });
     assert.equal((await tb.ctl("GET", "/control/devices")).devices.length, 0);
+  } finally {
+    await tb.bridge.stop();
+    relay.proc.kill();
+  }
+});
+
+test("relay: apps other than Wristline are LAN-only unless the owner opts in", async (t) => {
+  if (!fs.existsSync(RELAY_MAIN)) return t.skip("build relay/ first");
+  const relay = await startRelay();
+  const stateDir = tmpDir("state");
+  const phone = newDevice({ app: "example", scopes: ["example.read"] });
+  seedState(stateDir, [phone.record]);
+  const tb = await startBridge({ stateDir, apps: [{ definition: EXAMPLE_APP, onMessage: (c, m) => c.send({ t: "example.pong", id: m.id }) }] });
+  try {
+    await tb.ctl("POST", "/control/relay", { url: relay.url });
+    await waitFor(async () => (await tb.ctl("GET", "/control/relay")).state === "online", 5000, "relay online");
+    // On the LAN it works and is not told about the relay.
+    const local = await FakeWatch.auth(tb.url, phone.creds);
+    await local.request({ t: "hub.hello", apps: { example: [1, 1] } });
+    assert.equal((await local.request({ t: "example.ping" })).t, "example.pong");
+    await sleep(100);
+    assert.equal(local.inbox.filter((m) => m.t === "relay").length, 0);
+    local.close();
+    // Through the relay: authenticated, then refused and closed.
+    const away = await FakeWatch.auth(joinUrl(relay.url, phone.creds), phone.creds);
+    const err = await away.next((m) => m.t === "error");
+    assert.equal(err.code, "policy_lan_only");
+    await away.waitClosed();
+    // The owner opts in: now it works through the relay too.
+    assert.ok(tb.bridge.apps.setOptIn("example", "relay", true));
+    const away2 = await FakeWatch.auth(joinUrl(relay.url, phone.creds), phone.creds);
+    await away2.request({ t: "hub.hello", apps: { example: [1, 1] } });
+    assert.equal((await away2.request({ t: "example.ping" })).t, "example.pong");
+    away2.close();
   } finally {
     await tb.bridge.stop();
     relay.proc.kill();

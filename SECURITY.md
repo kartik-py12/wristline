@@ -57,6 +57,14 @@ the offline code guessing described below doesn't apply to them. App names never
 mDNS record or the plaintext handshake; the app and its protocol version are agreed inside the
 encrypted channel (PROTOCOL.md 2b and 4c).
 
+## Worker apps
+
+Apps added with `wristline apps add` run as separate processes that the hub starts and watches.
+They get a minimal environment (no Claude settings, API keys or Deepgram key), only their own
+devices' messages after the scope check, and every reply is checked again. They run as your macOS
+user, so a worker is as trusted as any program you run: add only code you trust. Worker apps work
+on the Mac's own network only unless you allow the relay for them (`wristline apps relay <id> on`).
+
 ## Known issues
 
 These are open and tracked; fixes are planned.
