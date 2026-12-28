@@ -7,6 +7,7 @@
  * release cadence, and a narrow interface the hub checks (scopes, routes, sizes) on every call.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { log } from "../log.js";
@@ -56,12 +57,15 @@ export const DEFAULT_WORKER_TIMINGS: WorkerTimings = {
 };
 
 /** Environment a worker gets: only what it needs, never the hub's own secrets or Claude settings. */
-export function workerEnv(cfg: WorkerConfig, base: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function workerEnv(cfg: WorkerConfig, base: NodeJS.ProcessEnv = process.env, dataDir?: string): Record<string, string> {
   const env: Record<string, string> = {};
   for (const k of ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TZ"]) if (base[k]) env[k] = base[k]!;
   Object.assign(env, cfg.env ?? {});
   env.WRISTLINE_APP_ID = cfg.id;
   env.WRISTLINE_WORKER = "1";
+  // The app's own data folder. Claude Code sessions with their config or working dir in here are
+  // private: never shown on the watch, and Wristline's hooks ignore them (PROTOCOL.md 5a).
+  if (dataDir) env.WRISTLINE_APP_DATA = dataDir;
   // Any claude a worker runs is internal: Wristline must never show it as a session (PROTOCOL.md 5).
   env.CLAUDE_WATCH_INTERNAL = "1";
   return env;
@@ -89,6 +93,8 @@ export class WorkerSupervisor {
     public cfg: WorkerConfig,
     private host: WorkerHost,
     private t: WorkerTimings = DEFAULT_WORKER_TIMINGS,
+    /** Parent of the per-app data folders (~/.claude-watch/apps); each worker gets <root>/<id>. */
+    private appsRoot?: string,
   ) {}
 
   get id(): string {
@@ -165,10 +171,20 @@ export class WorkerSupervisor {
     this.misses = 0;
     this.startedAt = Date.now();
     let child: ChildProcess;
+    let dataDir: string | undefined;
+    if (this.appsRoot) {
+      dataDir = path.join(this.appsRoot, this.id);
+      try {
+        fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dataDir, 0o700);
+      } catch (e) {
+        log.warn(`Worker ${this.id}: can't create ${dataDir}: ${(e as Error).message}`);
+      }
+    }
     try {
       child = spawn(this.cfg.command, this.cfg.args, {
         cwd: this.cfg.cwd ?? (this.cfg.args[0] && path.isAbsolute(this.cfg.args[0]) ? path.dirname(this.cfg.args[0]) : os.homedir()),
-        env: workerEnv(this.cfg),
+        env: workerEnv(this.cfg, process.env, dataDir),
         stdio: ["pipe", "pipe", "pipe"],
       });
     } catch (e) {

@@ -65,6 +65,15 @@ devices' messages after the scope check, and every reply is checked again. They 
 user, so a worker is as trusted as any program you run: add only code you trust. Worker apps work
 on the Mac's own network only unless you allow the relay for them (`wristline apps relay <id> on`).
 
+## Private sessions
+
+Wristline shows every Claude Code session it can see under `~/.claude`, including ones in account
+folders that share `projects/` and `settings.json`. Sessions that must stay off the watch can be
+made private by folder, by `CLAUDE_CONFIG_DIR`, or with a `.wristline-private` marker file; worker
+apps' data under `~/.claude-watch/apps/` is always private. For those, the hook sends nothing and
+the bridge doesn't list them. This keeps their text off the watch; it doesn't hide them from other
+programs running as you on the Mac. See PROTOCOL.md section 5a.
+
 ## Known issues
 
 These are open and tracked; fixes are planned.

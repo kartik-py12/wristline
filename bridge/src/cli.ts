@@ -14,6 +14,9 @@ import { loadState, saveState } from "./state.js";
 import { isStale } from "./hub/revoke.js";
 import { renderQr } from "./hub/qr.js";
 import { loadAppsConfig, saveAppsConfig, validateWorkerConfig, workerConfigFor } from "./hub/appsConfig.js";
+import { appsDataRoot, loadPrivate, PRIVATE_MARKER, savePrivate } from "./hub/private.js";
+import os from "node:os";
+import path from "node:path";
 import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
@@ -44,6 +47,9 @@ Usage:
   wristline apps add <id> <file> [args...]
                                   Add a worker app (docs/HUB-WORKER-API.md); LAN-only by default
   wristline apps remove <id> | relay <id> on|off | enable|disable <id> | restart <id>
+  wristline private [add <dir> | add-config <dir> | remove <dir> | mark <dir> | unmark <dir>]
+                                  Claude Code sessions that never show on the watch and that the
+                                  hooks ignore (a folder, a CLAUDE_CONFIG_DIR, or a marked folder)
   wristline install-hooks [--yes] [--settings <file>] [--absolute]
   wristline uninstall-hooks [--yes] [--settings <file>]
   claude-watch hook <Event>       (run by Claude Code) forward a hook event to the bridge
@@ -589,6 +595,77 @@ async function cmdApps(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `wristline private`: Claude Code sessions Wristline must never show (PROTOCOL.md 5a). */
+async function cmdPrivate(args: string[]): Promise<number> {
+  const [sub = "list", target] = args;
+  const dir = stateDir();
+  const cfg = loadPrivate(dir);
+  const abs = target ? path.resolve(target.replace(/^~(?=$|\/)/, os.homedir())) : "";
+  const reload = async (): Promise<void> => {
+    try {
+      const r = await request("POST", "/control/private/reload");
+      if (r.removed) console.log(`Removed ${r.removed} session(s) from the watch.`);
+    } catch (e) {
+      if (!(e instanceof BridgeDown)) throw e;
+    }
+  };
+  switch (sub) {
+    case "list": {
+      console.log(`Always private: ${appsDataRoot(dir)} (worker apps' data)`);
+      console.log(`Private Claude config dirs: ${cfg.configDirs.join(", ") || "none"}`);
+      console.log(`Private folders: ${cfg.dirs.join(", ") || "none"}`);
+      console.log(`Also private: any folder with a ${PRIVATE_MARKER} file in it or above it (wristline private mark <dir>).`);
+      return 0;
+    }
+    case "add-config":
+    case "add": {
+      if (!target) {
+        console.error(`Usage: wristline private ${sub} <dir>`);
+        return 1;
+      }
+      const key = sub === "add" ? "dirs" : "configDirs";
+      if (!cfg[key].includes(abs)) cfg[key].push(abs);
+      savePrivate(dir, cfg);
+      console.log(sub === "add" ? `Sessions working in ${abs} are private now.` : `Sessions using CLAUDE_CONFIG_DIR=${abs} are private now.`);
+      await reload();
+      return 0;
+    }
+    case "remove": {
+      if (!target) {
+        console.error("Usage: wristline private remove <dir>");
+        return 1;
+      }
+      const before = cfg.dirs.length + cfg.configDirs.length;
+      cfg.dirs = cfg.dirs.filter((d) => d !== abs);
+      cfg.configDirs = cfg.configDirs.filter((d) => d !== abs);
+      if (cfg.dirs.length + cfg.configDirs.length === before) {
+        console.error(`${abs} isn't in the list.`);
+        return 1;
+      }
+      savePrivate(dir, cfg);
+      console.log(`Removed ${abs}. New sessions there show on the watch again.`);
+      await reload();
+      return 0;
+    }
+    case "mark":
+    case "unmark": {
+      if (!target || !fs.existsSync(abs) || !fs.statSync(abs).isDirectory()) {
+        console.error(`Usage: wristline private ${sub} <existing folder>`);
+        return 1;
+      }
+      const f = path.join(abs, PRIVATE_MARKER);
+      if (sub === "mark") fs.writeFileSync(f, "Claude Code sessions in this folder never show on Wristline.\n");
+      else fs.rmSync(f, { force: true });
+      console.log(sub === "mark" ? `Marked ${abs} private (${PRIVATE_MARKER}).` : `Unmarked ${abs}.`);
+      await reload();
+      return 0;
+    }
+    default:
+      console.error("Usage: wristline private [list | add <dir> | add-config <dir> | remove <dir> | mark <dir> | unmark <dir>]");
+      return 1;
+  }
+}
+
 function printService(r: ServiceResult): number {
   for (const l of r.lines) (r.ok ? console.log : console.error)(l);
   return r.ok ? 0 : 1;
@@ -631,6 +708,8 @@ async function main(): Promise<number> {
       return cmdDevices(args);
     case "apps":
       return cmdApps(args);
+    case "private":
+      return cmdPrivate(args);
     case "unpair":
       return cmdUnpair(args);
     case "install-hooks":

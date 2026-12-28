@@ -295,3 +295,32 @@ except these:
   `claude-watch-deepgram`). The bridge opens `wss://api.deepgram.com/v1/listen` per `stt.start`
   with `encoding=linear16&sample_rate=16000&channels=1&interim_results=true&smart_format=true&model=nova-3`
   and relays results as `stt.result`.
+
+### 5a. Private sessions
+
+Some Claude Code sessions must never reach a watch (for example an app's own assistant running
+under its own `CLAUDE_CONFIG_DIR`). A session is **private** if any of these holds:
+
+- its `CLAUDE_CONFIG_DIR` is listed (`wristline private add-config <dir>`) or is under a listed one;
+- its working directory is listed (`wristline private add <dir>`) or is under a listed one;
+- its working directory, or any folder above it, contains a `.wristline-private` file
+  (`wristline private mark <dir>`);
+- its config dir or working directory is under `~/.claude-watch/apps/`, the worker apps' data
+  folder (each worker gets `WRISTLINE_APP_DATA=~/.claude-watch/apps/<id>`, mode 0700);
+- its transcript is under a private config dir.
+
+Paths are compared after resolving symlinks (case-insensitively on macOS). The list lives in
+`~/.claude-watch/private.json` (0600): `{"configDirs": [...], "dirs": [...]}`.
+
+What happens to a private session:
+
+- `claude-watch hook <Event>` sends nothing and prints nothing, so Claude Code behaves as if
+  Wristline weren't installed (permission prompts go to the terminal at once).
+- The bridge checks again on every hook it receives and ignores private ones (defence in depth).
+- Discovery skips transcripts under private config dirs and transcripts whose first `cwd` is
+  private, and pid files whose `cwd` is private.
+- Changing the list (`wristline private ...`) removes sessions it now covers from the bridge;
+  watches get `session.removed`.
+- Runs with `CLAUDE_WATCH_INTERNAL=1` (the bridge's own helpers, and every worker app) were
+  already ignored by the hook client and still are.
+
