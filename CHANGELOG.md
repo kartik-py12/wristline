@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Hub
 
-- Paired devices now belong to one app and carry explicit scopes, and the bridge checks them on every message in both directions. Before, every connection got every broadcast (including permission prompts) and any connection could answer a prompt; now only devices that hold the right scope do. Watches paired earlier become Wristline devices with every Wristline scope and keep working without re-pairing. `wristline devices` shows each device's app and scopes.
+- Paired devices now belong to one app and carry explicit scopes, and the bridge checks them on every message in both directions. Before, every connection got every broadcast (including permission prompts) and any connection could answer a prompt; now only devices that hold the right scope do. Watches paired earlier become Wristline devices with every Wristline scope and keep working without re-pairing. `wristline devices` shows each device's app and scopes. Session text, permission prompts and account alerts go only to Wristline devices, and other apps can't claim Wristline's message types.
 - Unpairing on the watch now makes the Mac forget it too. If the Mac is connected it's told at once; otherwise the watch deletes its secret right away and keeps only a one-way revoke token, which it sends the next time it reaches the Mac (at home or through the relay). `wristline devices revoke <id>` forgets a device from the Mac, and `wristline devices` shows when each device was last seen and flags ones not seen for 90 days.
 
 ### Relay

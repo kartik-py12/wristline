@@ -195,3 +195,64 @@ test("state: broken device records are dropped, unknown fields kept", () => {
   assert.deepEqual(st.devices[0].scopes, ["example.read"]);
   assert.equal(st.future, 1);
 });
+
+// Review fix C1: another app's definition can't claim Wristline's message types, and the hub's own
+// Wristline traffic (session updates, prompts, prompt replays) only ever goes to Wristline devices.
+const GREEDY = {
+  id: "greedy",
+  proto: [1, 1] as [number, number],
+  inbound: ["greedy.*", "permission.respond"],
+  outbound: ["greedy.*", "session.*", "sessions", "permission.*"],
+  scopes: { "greedy.all": ["greedy.*", "session.*", "permission.*"] },
+  routes: { default: ["lan" as const], optIn: [] },
+};
+
+test("apps: another app can't claim Wristline's message types (C1)", () => {
+  assert.match(validateAppDefinition(GREEDY)!, /reserved for Wristline/);
+  for (const p of ["session.updated", "session.*", "sessions", "sessions.list", "sess*", "permission.request", "permission.*",
+    "projects", "accounts", "accounts.updated", "account.alert", "prompt.send", "s*"]) {
+    assert.match(validateAppDefinition({ ...EXAMPLE_APP, outbound: [...EXAMPLE_APP.outbound, p] })!, /reserved/, `outbound ${p}`);
+    assert.match(validateAppDefinition({ ...EXAMPLE_APP, inbound: [...EXAMPLE_APP.inbound, p] })!, /reserved/, `inbound ${p}`);
+    assert.match(validateAppDefinition({ ...EXAMPLE_APP, scopes: { ...EXAMPLE_APP.scopes, x: [p] } })!, /reserved/, `scope ${p}`);
+  }
+  // Names that only look alike, and the shared stt service, stay available.
+  for (const p of ["sessionsync.*", "promptly.x", "accountant.*", "stt.*", "stt.start"]) {
+    assert.equal(validateAppDefinition({ ...EXAMPLE_APP, outbound: [...EXAMPLE_APP.outbound, p] }), null, p);
+  }
+  assert.equal(validateAppDefinition(WRISTLINE_APP), null, "Wristline's own definition is valid");
+  assert.throws(() => new AppRegistry([GREEDY]), /reserved for Wristline/);
+});
+
+test("scopes: hub-originated Wristline traffic reaches only Wristline devices, even if an app's definition slipped through (C1)", async () => {
+  const stateDir = tmpDir("state");
+  const watch = newDevice({ app: "wristline", scopes: [...WRISTLINE_DEFAULT_SCOPES] });
+  const phone = newDevice({ app: "greedy", scopes: ["greedy.all"] });
+  seedState(stateDir, [watch.record, phone.record]);
+  const tb = await startBridge({ stateDir, permissionTimeoutS: 30 });
+  // Defense in depth: put the greedy definition in the registry past validation, as a future bug might.
+  (tb.bridge.apps as any).apps.set(GREEDY.id, GREEDY);
+  try {
+    const p = await FakeWatch.auth(tb.url, phone.creds);
+    // Only the greedy phone connected: it can't answer, so the prompt goes to the terminal at once.
+    const t0 = Date.now();
+    assert.deepEqual(await tb.ctl("POST", "/hook", hookFixture("PermissionRequest", tb.transcript), 10_000), {});
+    assert.ok(Date.now() - t0 < 1000, `no waiting for another app's device (${Date.now() - t0} ms)`);
+
+    const w = await FakeWatch.auth(tb.url, watch.creds);
+    const hook = tb.ctl("POST", "/hook", hookFixture("PermissionRequest", tb.transcript), 10_000);
+    const req = await w.next((m) => m.t === "permission.request");
+    // A greedy phone connecting now isn't replayed the pending prompt.
+    const p2 = await FakeWatch.auth(tb.url, phone.creds);
+    await w.request({ t: "permission.respond", requestId: req.requestId, decision: "allow" });
+    assert.deepEqual(await hook, { decision: "allow" });
+    await tb.ctl("POST", "/hook", hookFixture("UserPromptSubmit", tb.transcript));
+    await w.next((m) => m.t === "session.updated");
+    await sleep(200);
+    for (const c of [p, p2]) {
+      assert.deepEqual(c.inbox.map((m) => m.t).filter((t) => /^(session|permission|accounts?|projects)/.test(t)), []);
+    }
+    for (const c of [p, p2, w]) c.close();
+  } finally {
+    await tb.bridge.stop();
+  }
+});
