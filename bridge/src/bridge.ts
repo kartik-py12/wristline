@@ -7,6 +7,8 @@ import fs from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer } from "ws";
+import type WebSocket from "ws";
+import { checkRelayUrl, RelayLink } from "./relay.js";
 import {
   claudeDir as defaultClaudeDir,
   hookPort as defaultHookPort,
@@ -90,6 +92,7 @@ export class Bridge implements ConnectionHost {
   private http: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private ad: Advertisement | null = null;
+  private relay: RelayLink | null = null;
   private timers: NodeJS.Timeout[] = [];
   private startedAt = Date.now();
   private lastStopTs = new Map<string, number>();
@@ -194,6 +197,7 @@ export class Bridge implements ConnectionHost {
     this.every(15_000, () => void this.sweep());
     this.every(2_000, () => this.accounts.tick());
     if (this.opts.mdns !== false) this.ad = await advertise(this.wsPort, this.state.bridgeId, this.name);
+    this.startRelay();
     log.info(`Bridge ${this.state.bridgeId} "${this.name}" listening: watches on 0.0.0.0:${this.wsPort}${WS_PATH}, hooks on 127.0.0.1:${this.hookPort}`);
   }
 
@@ -201,6 +205,8 @@ export class Bridge implements ConnectionHost {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
     this.accounts.close();
+    this.relay?.stop();
+    this.relay = null;
     this.ad?.stop();
     this.closePairWindow("bridge stopping");
     for (const c of [...this.conns]) c.close(1001, "bridge stopping");
@@ -256,6 +262,55 @@ export class Bridge implements ConnectionHost {
     });
   }
 
+  // ---------------------------------------------------------------- relay (docs/RELAY.md)
+
+  private startRelay(): void {
+    this.relay?.stop();
+    this.relay = null;
+    const url = this.state.relayUrl;
+    if (!url) return;
+    const bad = checkRelayUrl(url);
+    if (bad) {
+      log.warn(`Relay ${url} ignored: ${bad}`);
+      return;
+    }
+    this.relay = new RelayLink({
+      url,
+      devices: () => this.state.devices,
+      onSocket: (ws, label) => this.acceptRelayed(ws, label),
+    });
+    this.relay.start();
+  }
+
+  /** A watch that reached us through the relay: same handshake and frames, but no pairing. */
+  acceptRelayed(ws: WebSocket, label: string): void {
+    if (this.limiter.isBlocked(label)) {
+      ws.close(1008, "Too many failed attempts");
+      return;
+    }
+    const conn = new WatchConnection(ws, label, this, false);
+    this.conns.add(conn);
+  }
+
+  /** Sets or clears the relay, restarts the link and tells connected watches. */
+  setRelay(url: unknown): { ok: boolean; error?: string; relay: Json } {
+    const next = typeof url === "string" && url.trim() ? url.trim().replace(/\/+$/, "") : null;
+    if (next) {
+      const bad = checkRelayUrl(next);
+      if (bad) return { ok: false, error: bad, relay: this.relayStatus() };
+    }
+    this.state.relayUrl = next;
+    saveState(this.state, this.stateDirPath);
+    this.startRelay();
+    this.broadcast({ t: "relay", url: next });
+    return { ok: true, relay: this.relayStatus() };
+  }
+
+  relayStatus(): Json {
+    if (!this.relay) return { url: this.state.relayUrl ?? null, state: "off" };
+    return { url: this.relay.url, state: this.relay.state, error: this.relay.lastError, onlineSince: this.relay.onlineSince };
+  }
+
   findDevice(deviceId: string): PairedDevice | undefined {
     return this.state.devices.find((d) => d.deviceId === deviceId);
   }
@@ -278,6 +333,7 @@ export class Bridge implements ConnectionHost {
   registerDevice(dev: PairedDevice): void {
     this.state.devices.push(dev);
     saveState(this.state, this.stateDirPath);
+    this.relay?.updateKeys();
     log.info(`Paired "${dev.deviceName}" (${dev.deviceId})`);
   }
 
@@ -298,6 +354,8 @@ export class Bridge implements ConnectionHost {
 
   authenticated(conn: WatchConnection): void {
     log.info(`Watch connected: ${conn.label()}`);
+    // Tell the watch where to find us when it's away from this network (null clears it).
+    conn.send({ t: "relay", url: this.state.relayUrl ?? null });
     for (const p of this.permissions.list()) conn.send(p as unknown as Json);
   }
 
@@ -1068,6 +1126,7 @@ export class Bridge implements ConnectionHost {
     this.state.devices = this.state.devices.filter((d) => d.deviceId !== deviceId);
     if (this.state.devices.length === before) return false;
     saveState(this.state, this.stateDirPath);
+    this.relay?.updateKeys();
     for (const c of [...this.conns]) if (c.deviceId === deviceId) c.close(1008, "unpaired");
     return true;
   }
@@ -1086,6 +1145,7 @@ export class Bridge implements ConnectionHost {
       pendingPermissions: this.permissions.list().length,
       sessions: this.store.list(),
       accounts: this.accounts.view(),
+      relay: this.relayStatus(),
     };
   }
 
@@ -1163,6 +1223,10 @@ export class Bridge implements ConnectionHost {
           return send(200, { ok: true });
         case "GET /control/devices":
           return send(200, { devices: this.listDevices() });
+        case "GET /control/relay":
+          return send(200, this.relayStatus());
+        case "POST /control/relay":
+          return send(200, this.setRelay(body.url));
         case "POST /control/unpair":
           return send(200, { ok: this.unpair(body.deviceId) });
         default:

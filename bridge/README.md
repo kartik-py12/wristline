@@ -58,6 +58,7 @@ watch can't connect.
 | Command | What it does |
 |---|---|
 | `wristline service install [--keep-awake] [--no-sdk] [--no-mdns]` | Runs the bridge as a login item (launchd agent `dev.wristline.bridge`) that restarts if it stops. Also `service status`, `restart`, `uninstall`. Log: `~/Library/Logs/wristline.log`. |
+| `wristline relay [set <wss://url> \| off]` | Connects to your self-hosted relay so watches reach this Mac from any network; shows its state without arguments. See [docs/RELAY.md](../docs/RELAY.md). |
 | `wristline start [--no-mdns] [--no-sdk] [--permission-timeout <s>]` | Runs the bridge. Watches: `0.0.0.0:47821/v1`. Hooks + CLI: `127.0.0.1:47822` (loopback only). Advertises `_claudewatch._tcp` with TXT `v=1`, `id=<bridgeId>`, `name=<Mac name>`. |
 | `wristline pair` | Opens a 5‑minute pairing window on the running bridge and prompts for the code shown on the watch. 3 wrong codes close the window; a code works once. |
 | `wristline devices` | Lists paired watches (works with the bridge stopped too). |

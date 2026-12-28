@@ -44,6 +44,9 @@ jobs:
         with:
           node-version: "22"
       - run: sudo apt-get install -y tmux
+      - name: Build the relay (the bridge's relay tests run against it)
+        run: npm ci && npm run build
+        working-directory: relay
       - run: npm ci
       - run: npm test
 

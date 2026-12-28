@@ -15,6 +15,7 @@ import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
 import { editStatusline, runStatusline } from "./statusline.js";
+import { checkRelayUrl } from "./relay.js";
 import { defaultServiceEnv, installService, restartService, serviceStatus, uninstallService, type ServiceResult } from "./service.js";
 
 const HELP = `wristline — follow and steer Claude Code sessions from your watch
@@ -25,6 +26,9 @@ Usage:
   wristline service install [--keep-awake]
                                   Start the bridge by itself at login and keep it running
   wristline service uninstall | status | restart
+  wristline relay [set <wss://url> | off]
+                                  Use a self-hosted relay so the watch reaches this Mac from any
+                                  network (docs/RELAY.md). Without arguments: show its state
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
   wristline devices            List paired watches
   wristline unpair <deviceId>  Forget a watch
@@ -217,6 +221,7 @@ async function cmdStatus(): Promise<number> {
   if (!s.deepgramKey) console.log(`  Add a Deepgram key for voice prompts:  security add-generic-password -s claude-watch-deepgram -a "$USER" -w <key>`);
   const active = (s.accounts?.accounts ?? []).find((a: any) => a.active);
   if (active) console.log(`Active account: ${active.label}   (wristline accounts)`);
+  if (s.relay) console.log(describeRelay(s.relay));
   console.log(`\nConnected watches (${s.watches.length}):`);
   for (const w of s.watches) console.log(`  ${w.deviceName}  ${w.ip}  since ${ago(w.connectedAt)}`);
   console.log(`\nSessions (${s.sessions.length}):`);
@@ -363,6 +368,52 @@ async function cmdAccounts(args: string[]): Promise<number> {
   }
 }
 
+function describeRelay(r: { url: string | null; state: string; error?: string | null }): string {
+  if (!r.url) return "Relay: off. Watches connect on this Mac's network only. Set one with: wristline relay set wss://…";
+  const extra = r.state === "error" && r.error ? ` (${r.error})` : "";
+  return `Relay: ${r.url}  ${r.state}${extra}`;
+}
+
+async function cmdRelay(args: string[]): Promise<number> {
+  const [sub, value] = args;
+  if (sub === "set" && !value) {
+    console.error("Usage: wristline relay set wss://relay.example.com");
+    return 1;
+  }
+  if (sub !== undefined && sub !== "status" && sub !== "set" && sub !== "off") {
+    console.error(`Unknown relay command: ${sub}\n\n${HELP}`);
+    return 1;
+  }
+  const url = sub === "set" ? value.trim().replace(/\/+$/, "") : sub === "off" ? null : undefined;
+  if (url) {
+    const bad = checkRelayUrl(url);
+    if (bad) {
+      console.error(bad);
+      return 1;
+    }
+  }
+  try {
+    const r = url === undefined ? await request("GET", "/control/relay") : await request("POST", "/control/relay", { url });
+    if (r.ok === false) {
+      console.error(r.error);
+      return 1;
+    }
+    console.log(describeRelay(url === undefined ? r : r.relay));
+    if (url) console.log("Paired watches pick up the relay the next time they connect on this network.");
+    return 0;
+  } catch (e) {
+    if (!(e instanceof BridgeDown)) throw e;
+  }
+  // Bridge not running: read or edit the state file directly; it's used on the next start.
+  const st = loadState();
+  if (url !== undefined) {
+    st.relayUrl = url;
+    saveState(st);
+  }
+  console.log(describeRelay({ url: st.relayUrl ?? null, state: st.relayUrl ? "used when the bridge starts" : "off" }));
+  return 0;
+}
+
 function printService(r: ServiceResult): number {
   for (const l of r.lines) (r.ok ? console.log : console.error)(l);
   return r.ok ? 0 : 1;
@@ -397,6 +448,8 @@ async function main(): Promise<number> {
       return cmdStart(args);
     case "service":
       return cmdService(args);
+    case "relay":
+      return cmdRelay(args);
     case "pair":
       return cmdPair();
     case "devices":
