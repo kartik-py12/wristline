@@ -95,7 +95,7 @@ git clone https://github.com/kartik-py12/wristline.git
 cd wristline/bridge
 npm install && npm link          # builds and puts `wristline` on your PATH
 wristline install-hooks       # shows a diff of ~/.claude/settings.json, asks y/N, keeps a backup
-wristline start               # leave this running
+wristline service install     # runs the bridge now and at every login (or `wristline start` to run it by hand)
 ```
 
 **2. Watch app.** Download `wristline-<version>.apk` from the [latest release](https://github.com/kartik-py12/wristline/releases/latest), then install it over wireless ADB (turn on **Developer options > ADB debugging** and **Wireless debugging** on the watch first):

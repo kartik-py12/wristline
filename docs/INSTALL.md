@@ -173,53 +173,18 @@ It listens on `0.0.0.0:47821` for the watch, on `127.0.0.1:47822` for hooks, and
 - **Firewall** ("Do you want the application "node" to accept incoming network connections?"). Click **Allow**. You only see this if the macOS firewall is on. Check or change it in **System Settings > Network > Firewall > Options**.
 - **Local Network** access. Programs started from Terminal are allowed automatically. A login item (3.5) is **not** exempt. See the note there.
 
-### 3.5 Optional: start the bridge automatically at login (launchd)
-
-Find your paths first:
+### 3.5 Recommended: start the bridge automatically at login
 
 ```bash
-which node            # e.g. /opt/homebrew/bin/node
-which claude-watch    # e.g. /opt/homebrew/bin/claude-watch
+wristline service install                # starts now, at every login, and again if it stops
+wristline service install --keep-awake   # same, and keeps the Mac from idle sleep while it runs
+wristline service status                 # running? which pid?
+wristline service restart                # after updating Wristline
+wristline service uninstall              # back to `wristline start` by hand
+tail -f ~/Library/Logs/wristline.log
 ```
 
-Create `~/Library/LaunchAgents/local.claude-watch.plist`, replacing `YOU` and the paths:
-
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key>             <string>local.claude-watch</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/opt/homebrew/bin/claude-watch</string>
-    <string>start</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <!-- launchd starts with a bare PATH; the bridge needs tmux and claude -->
-    <key>PATH</key>
-    <string>/opt/homebrew/bin:/usr/local/bin:/Users/YOU/.local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
-  </dict>
-  <key>RunAtLoad</key>         <true/>
-  <key>KeepAlive</key>         <true/>
-  <key>ThrottleInterval</key>  <integer>10</integer>
-  <key>StandardOutPath</key>   <string>/Users/YOU/Library/Logs/claude-watch.log</string>
-  <key>StandardErrorPath</key> <string>/Users/YOU/Library/Logs/claude-watch.log</string>
-</dict>
-</plist>
-```
-
-Load, restart and unload it:
-
-```bash
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.claude-watch.plist   # load + start
-launchctl kickstart -k gui/$(id -u)/local.claude-watch                             # restart
-launchctl bootout  gui/$(id -u)/local.claude-watch                                 # stop + unload
-tail -f ~/Library/Logs/claude-watch.log
-```
-
-If `wristline` is a Node script with `#!/usr/bin/env node`, the PATH above lets it find node. Otherwise put the full node path first in `ProgramArguments`, followed by the script.
+This writes a launchd agent at `~/Library/LaunchAgents/dev.wristline.bridge.plist` with the full paths of `node` and the `wristline` script and a PATH that can find `tmux` and `claude`. If you made the older `local.claude-watch` agent by hand from an earlier version of this guide, `install` stops it and renames its plist to `.disabled`, so two bridges never fight over the ports.
 
 > **Local Network note (macOS 15+):** Apple exempts Terminal-launched tools and launchd *daemons* from Local Network privacy, but **not** launchd *agents* like this one. If the watch stops finding the Mac once the bridge runs as a login item, open **System Settings > Privacy & Security > Local Network** and turn on `node`, if it's listed. Typing the Mac's IP into the watch (section 6) always works as a fallback, because accepting incoming connections doesn't need this permission.
 

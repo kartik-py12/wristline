@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Mac bridge
+
+- `wristline service install` runs the bridge as a login item that starts by itself and restarts if it stops, so the watch can always connect without anyone typing `wristline start`. Also `service status`, `restart` and `uninstall`, and `--keep-awake` to stop idle sleep while it runs. It replaces the hand-written launchd steps in the install guide.
+
 ## [0.1.0] - 2026-12-26
 
 First public version. The project started out as Claude Watch and is now called Wristline; the old `claude-watch` command still works.
