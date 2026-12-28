@@ -61,7 +61,7 @@ class ConnectionService : Service() {
     }
 
     private fun describe(s: ConnState): String = when (s) {
-        is ConnState.Connected -> "Connected to ${s.bridgeName}"
+        is ConnState.Connected -> if (s.viaRelay) "Connected to ${s.bridgeName} via relay" else "Connected to ${s.bridgeName}"
         is ConnState.Connecting -> "Connecting to your Mac…"
         is ConnState.Retrying -> "Reconnecting…"
         is ConnState.AwaitingMac -> "Pairing…"

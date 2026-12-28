@@ -21,6 +21,8 @@ import dev.kartik.claudewatch.net.NetworkBinder
 import dev.kartik.claudewatch.net.NsdDiscovery
 import dev.kartik.claudewatch.protocol.ConnState
 import dev.kartik.claudewatch.protocol.Credentials
+import dev.kartik.claudewatch.protocol.Inbound
+import dev.kartik.claudewatch.protocol.Relay
 import dev.kartik.claudewatch.protocol.SessionStatus
 import dev.kartik.claudewatch.protocol.Signal
 import dev.kartik.claudewatch.protocol.WatchClient
@@ -86,6 +88,7 @@ class AppGraph(val context: Context) {
 
         scope.launch { settings.collect { haptics.enabled = it.haptics } }
         scope.launch { core.signals.collect(::onSignal) }
+        scope.launch { client.incoming.collect { if (it is Inbound.RelayInfo) onRelayInfo(it.url) } }
         scope.launch { observeTile() }
         scope.launch {
             // Permission requests whose deadline passed have gone back to the terminal.
@@ -233,6 +236,20 @@ class AppGraph(val context: Context) {
                 androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
             )
         }
+    }
+
+    /**
+     * The Mac told us where its relay is (docs/RELAY.md). Saved with the credentials so the watch
+     * can still find the Mac after a restart while away from home. The client already uses it.
+     */
+    private fun onRelayInfo(url: String?) {
+        val c = _credentials.value ?: return
+        val clean = url?.takeIf { Relay.check(it) == null }
+        if (c.relayUrl == clean) return
+        val next = c.copy(relayUrl = clean)
+        secureStore.save(next)
+        _credentials.value = next
+        Log.d("ClaudeWatch", if (clean != null) "relay set" else "relay cleared")
     }
 
     /** Called by the pairing flow once the Mac has issued credentials. */

@@ -181,6 +181,8 @@ sealed interface Inbound {
     data class SttEnd(val streamId: String) : Inbound
     data class Error(val code: String, val message: String, val id: String?) : Inbound { override val replyTo get() = id }
     data class Paired(val deviceId: String, val deviceSecret: ByteArray, val bridgeId: String, val name: String) : Inbound
+    /** Where to find the Mac when it can't be reached directly (docs/RELAY.md); null = no relay. */
+    data class RelayInfo(val url: String?) : Inbound
     data class Unknown(val type: String, val raw: JsonObject) : Inbound
 }
 
@@ -262,6 +264,7 @@ object Wire {
                     bridgeId = o.reqStr("bridgeId"),
                     name = o.str("name") ?: "Mac",
                 )
+                "relay" -> Inbound.RelayInfo(o.str("url")?.trim()?.takeIf { it.isNotEmpty() })
                 else -> Inbound.Unknown(t, o)
             }
         } catch (e: ProtocolException) {

@@ -36,6 +36,8 @@ I run a lot of Claude Code sessions in my terminal and wear a Galaxy Watch7 LTE.
 - **Start a new session** in a project folder on your Mac, from the watch.
 - **Tile and complication.** A live count of sessions working, needing you and idle, one swipe from the watch face.
 - **Full activity feed.** Every prompt, file read, edit and command, scrollable with the bezel.
+- **Works away from home.** On the same Wi-Fi the watch talks to the Mac directly. Anywhere else (LTE, your phone's Bluetooth, the office) it falls back to an optional relay you host yourself, which only ever sees encrypted frames. See [docs/RELAY.md](docs/RELAY.md).
+- **Starts by itself.** `wristline service install` runs the bridge at login, and the watch reconnects on its own when the Mac changes networks or wakes up.
 - **Several Claude accounts.** Switch the account new sessions use with one tap; running sessions keep going. See each account's 5-hour and weekly use as rings, get a buzz at 80%, 95% and at the limit, and move a limit-stopped session to another account to carry on. Logins stay in Claude Code's own storage. See [bridge/README.md](bridge/README.md#several-claude-accounts).
 
 <details>
@@ -81,7 +83,7 @@ What is **not** protected:
 - **A paired, unlocked watch is a key to your terminal.** It can approve tool runs and send prompts. Keep a screen lock on the watch.
 - **Metadata.** Someone on your Wi-Fi can see that a watch talks to your Mac, plus the device and Mac names in the hello and the mDNS advertisement. They can't see sessions, prompts, code or audio.
 - **Third parties.** Voice audio goes to Deepgram. The "So far" summary and suggested replies come from a small headless Claude Code run on your Mac, using your own Claude Code login, the same as any other Claude Code use.
-- **Remote use.** The bridge is meant for your LAN or a private network such as Tailscale. Never port-forward 47821 to the internet.
+- **Remote use.** Use the relay ([docs/RELAY.md](docs/RELAY.md)) or a private network such as Tailscale. Never port-forward 47821 to the internet. A relay sees IP addresses and traffic timing, not content.
 - **Release APKs are debug-signed** for easy sideloading.
 
 Found a security issue? See [SECURITY.md](SECURITY.md).
@@ -118,7 +120,7 @@ The full walkthrough (watch developer settings, Deepgram key, start at login, tr
 |---|---|
 | Watch | Wear OS 3 or later (API 30+). Built and used on a Samsung Galaxy Watch7 LTE. |
 | Mac | macOS 13+, Node.js 20+, [Claude Code](https://code.claude.com/docs/en/setup) |
-| Network | Watch and Mac on the same Wi-Fi, or both on a private network such as Tailscale |
+| Network | Watch and Mac on the same Wi-Fi for pairing. Afterwards also any network through your own relay ([docs/RELAY.md](docs/RELAY.md)) |
 | Optional | tmux (to type into live sessions), a Deepgram API key (voice), Android Studio (to build the APK yourself) |
 
 ## Project structure

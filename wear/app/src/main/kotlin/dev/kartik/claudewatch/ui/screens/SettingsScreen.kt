@@ -53,7 +53,14 @@ fun SettingsScreen(graph: AppGraph, onEditReplies: () -> Unit, onPairNew: () -> 
         item {
             RowCard(
                 title = creds?.bridgeName ?: "No Mac paired",
-                subtitle = creds?.let { "${it.target} · ${if (conn is ConnState.Connected) "connected" else "offline"}" },
+                subtitle = creds?.let { c ->
+                    val state = when {
+                        (conn as? ConnState.Connected)?.viaRelay == true -> "connected via relay"
+                        conn is ConnState.Connected -> "connected"
+                        else -> "offline"
+                    }
+                    "${c.target} · $state" + if (c.relayUrl != null) " · away: relay" else " · away: off"
+                },
                 leading = { Icon(CwIcons.Laptop, null, tint = Cw.ClayLight, modifier = Modifier.size(20.dp)) },
                 trailing = { StatusDot(if (conn is ConnState.Connected) Cw.Good else Cw.TextFaint, pulsing = false) },
                 onClick = { graph.connectIfPaired(); graph.client.nudge() },

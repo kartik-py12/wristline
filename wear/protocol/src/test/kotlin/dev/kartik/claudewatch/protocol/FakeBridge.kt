@@ -39,6 +39,8 @@ class FakeBridge {
     val sessions = CopyOnWriteArrayList<JsonObject>()
     val received = CopyOnWriteArrayList<JsonObject>()
     val connections = CopyOnWriteArrayList<Conn>()
+    /** Paths of sockets that came in as relay joins (/v1/join/<room>): this fake doubles as a relay. */
+    val relayJoins = CopyOnWriteArrayList<String>()
 
     val host: String get() = server.hostName
     val port: Int get() = server.port
@@ -46,7 +48,9 @@ class FakeBridge {
     fun start() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
-                require(request.url.encodedPath == "/v1") { "wrong path ${request.url}" }
+                val path = request.url.encodedPath
+                if (path.startsWith("/v1/join/")) relayJoins += path
+                else require(path == "/v1") { "wrong path ${request.url}" }
                 return MockResponse.Builder().webSocketUpgrade(Conn().also { connections += it }).build()
             }
         }
