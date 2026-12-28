@@ -104,6 +104,7 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
 | `accounts` | `id, accounts: Account[], activeId` |
 | `accounts.updated` | `accounts: Account[], activeId` (broadcast on any change) |
 | `account.alert` | `accountId, label, window:"five_hour"|"seven_day", level:80|95|100, pct, resetsAt, suggest:{id,label}|null` (broadcast) |
+| `relay` | `url: string|null` (sent right after auth and whenever it changes; the watch saves it and uses it when the Mac can't be reached directly, see docs/RELAY.md. `null` = no relay) |
 | `error` | `code, message, id?` |
 
 ### Session

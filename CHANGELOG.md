@@ -6,6 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Relay
 
+- `wristline relay set wss://…` connects the bridge to your relay, and paired watches learn its address the next time they connect at home. `wristline relay` shows its state, `wristline relay off` turns it off. Pairing is refused through the relay, so it stays on your own network.
 - New optional `relay/` service for using the watch away from the Mac's Wi-Fi. Both sides dial out to it over wss, and it only joins sockets that are already end-to-end encrypted. Self-hosted with Docker or Node; design and threat model in docs/RELAY.md.
 
 ### Mac bridge

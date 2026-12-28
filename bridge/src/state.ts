@@ -17,6 +17,8 @@ export interface PairedDevice {
 export interface BridgeState {
   bridgeId: string; // 8 hex
   devices: PairedDevice[];
+  /** Optional relay for watches away from this Mac's network (docs/RELAY.md). */
+  relayUrl?: string | null;
 }
 
 export function statePath(dir = stateDir()): string {
@@ -56,7 +58,11 @@ export function loadState(dir = stateDir()): BridgeState {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BridgeState>;
     if (typeof raw.bridgeId === "string" && /^[0-9a-f]{8}$/.test(raw.bridgeId)) {
-      const st: BridgeState = { bridgeId: raw.bridgeId, devices: Array.isArray(raw.devices) ? raw.devices : [] };
+      const st: BridgeState = {
+        bridgeId: raw.bridgeId,
+        devices: Array.isArray(raw.devices) ? raw.devices : [],
+        relayUrl: typeof raw.relayUrl === "string" ? raw.relayUrl : null,
+      };
       // Re-assert permissions in case something loosened them.
       try {
         fs.chmodSync(file, 0o600);

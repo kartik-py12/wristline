@@ -64,7 +64,13 @@ export class WatchConnection {
   private hsTimer: NodeJS.Timeout | null;
   private aliveTimer: NodeJS.Timeout | null = null;
 
-  constructor(private ws: WebSocket, readonly ip: string, private host: ConnectionHost) {
+  constructor(
+    private ws: WebSocket,
+    readonly ip: string,
+    private host: ConnectionHost,
+    /** False for connections that came through the relay: pairing is local-network only. */
+    readonly allowPair = true,
+  ) {
     this.hsTimer = setTimeout(() => {
       if (this.phase === "hello" || this.phase === "confirm") {
         this.host.handshakeFailed(this.ip);
@@ -184,6 +190,10 @@ export class WatchConnection {
       }
       this.device = dev;
     } else {
+      if (!this.allowPair) {
+        this.host.handshakeFailed(this.ip);
+        return this.fail("not_pairing", "Pair on the same Wi-Fi as your Mac. Pairing never goes through the relay.");
+      }
       if (!this.host.pairingOpen()) return this.fail("not_pairing", "Run `wristline pair` on the Mac first.");
       if (!this.host.claimPairSlot(this)) return this.fail("not_pairing", "Another watch is pairing right now. Try again shortly.");
     }
