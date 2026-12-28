@@ -73,6 +73,22 @@ Unpairing works from either side, and the Mac always ends up forgetting the devi
 - **Stale devices:** `wristline devices` shows each device's app, scopes and last seen, and flags
   devices unseen for 90 days (also logged at `wristline start`). Nothing is removed automatically.
 
+### 2b. QR pairing (devices with a camera)
+
+- `wristline pair --app <id>` opens the pairing window for that app and, by default for apps
+  other than Wristline, shows a QR code. `--qr` shows one for a Wristline watch too; `--no-qr`
+  turns it off. The app and the scopes it grants are chosen here, on the Mac.
+- The QR holds `wristline://pair?v=1&id=<bridgeId>&addr=<host:port>[,<host:port>]&s=<secret>&exp=<unix s>`,
+  where `secret` = base64url (no padding) of 16 random bytes: 22 characters, 128 bits, one-time.
+  It never names the app.
+- The client pairs with the **unchanged v1 handshake**, using `S` = the ASCII bytes of `secret`
+  where a typed code would go. The bridge knows `S`, so it checks the confirm as soon as it
+  arrives and finishes pairing with nobody typing. With 128 bits, the offline guessing that a typed
+  code allows (SECURITY.md) is out of reach.
+- If the confirm doesn't match the QR secret, the connection stays waiting and the user can still
+  type the 8-digit code the device shows (fallback). Pairing is refused over the relay as before.
+- The secret dies with the window: on success, after 3 wrong typed codes, or after 5 minutes.
+
 ### Pairing UX (the code is shown on the WATCH and typed on the MAC)
 
 - User runs `wristline pair` on the Mac. It opens a pairing window (5 minutes) and prints
@@ -192,8 +208,8 @@ The bridge is a hub that can serve more than one app. Wristline is the built-in 
 - Records written before apps existed have no `app`: the bridge treats them as `app: "wristline"`
   with every Wristline scope and writes that back. Old watches keep working unchanged.
 - The bridge checks every message in both directions:
-  - **Core messages** work for any authenticated device: inbound `ping`, `device.unpair`;
-    outbound `pong`, `ack`, `error`, `paired`, `device.unpaired`.
+  - **Core messages** work for any authenticated device: inbound `ping`, `device.unpair`,
+    `hub.hello`; outbound `pong`, `ack`, `error`, `paired`, `device.unpaired`, `hub.welcome`.
   - `relay` (outbound) is sent only to devices whose app may use the relay (Wristline: yes).
   - Anything else must be a type the device's app declares for that direction **and** match a
     pattern of one of the device's scopes. A pattern is an exact type or a prefix ending in `*`.
@@ -218,6 +234,30 @@ The bridge is a hub that can serve more than one app. Wristline is the built-in 
 
 `wristline pair` gives a watch every Wristline scope. A device of another app can never receive
 `session.*`, `permission.*` or `accounts.*`, and its `permission.respond` is refused.
+
+## 4c. App negotiation (hub.hello / hub.welcome)
+
+The handshake (sections 2-3) stays `v:1` and never mentions apps, so the relay and the test
+vectors are unchanged. Neither the mDNS TXT record nor the plaintext `hello` carries app names.
+Apps agree on their own protocol version **inside** the encrypted channel:
+
+1. Client -> bridge (core message, any app, no scope needed):
+   `{"t":"hub.hello","id","apps":{"<appId>":[min,max]},"features":["..."],"client":{"name","version"}}`
+2. Bridge -> client:
+   `{"t":"hub.welcome","id","hub":{"version":1,"features":["scopes","revoke","qr-pair","negotiation"]},"app","proto","features","scopes","policy":{"routes":["lan"]|["lan","relay"]}}`
+   - `proto` = the highest version in both ranges; `features` = the client's features the app
+     supports; `scopes` = what this device may do; `policy.routes` = the routes its app may use now.
+- Errors (`{"t":"error","code",...}`):
+  - `bad_request`: malformed `apps`, or a second `hub.hello` on the same connection. Socket stays open.
+  - `version_mismatch` with `app`, `hub: [min,max]`, `client: [min,max]`, and a message saying
+    which side to update. The bridge closes the connection; the device stays paired.
+  - `wrong_app`: `apps` doesn't include the app this device was paired for. The credential was
+    moved to another app, so the bridge forgets the device and closes.
+- Devices of apps other than Wristline must send `hub.hello` before any app message; until then
+  app messages get `error{code:"hello_required"}`. Wristline watches that never send it are
+  Wristline protocol 1, exactly as before.
+- Unknown message types still get `error{code:"unknown_type"}` and the socket stays open, so a new
+  client talking to an older bridge sees `unknown_type` for `hub.hello` and falls back.
 
 ## 5. Claude Code integration (bridge only)
 

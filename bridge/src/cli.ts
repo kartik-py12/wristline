@@ -12,6 +12,7 @@ import { editHooks } from "./hooksInstall.js";
 import { log } from "./log.js";
 import { loadState, saveState } from "./state.js";
 import { isStale } from "./hub/revoke.js";
+import { renderQr } from "./hub/qr.js";
 import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
@@ -31,6 +32,9 @@ Usage:
                                   Use a self-hosted relay so the watch reaches this Mac from any
                                   network (docs/RELAY.md). Without arguments: show its state
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
+  wristline pair --app <id> [--qr | --no-qr]
+                                  Pair a device for another app on this hub. Shows a QR code with a
+                                  one-time secret (typed code as fallback); --qr for a watch too
   wristline devices            List paired devices with their app, scopes and last seen
   wristline devices revoke <deviceId>
                                   Forget a device; its secret stops working at once
@@ -103,10 +107,25 @@ async function cmdStart(args: string[]): Promise<number> {
   return 0;
 }
 
-async function cmdPair(): Promise<number> {
-  let opened: { expiresAt: number };
+async function cmdPair(args: string[]): Promise<number> {
+  let app: string | undefined;
+  let qr: boolean | undefined;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--app") app = args[++i];
+    else if (args[i] === "--qr") qr = true;
+    else if (args[i] === "--no-qr") qr = false;
+    else {
+      console.error("Usage: wristline pair [--app <id>] [--qr | --no-qr]");
+      return 1;
+    }
+  }
+  if (args.includes("--app") && !app) {
+    console.error("Usage: wristline pair --app <id>");
+    return 1;
+  }
+  let opened: { ok: boolean; expiresAt: number; app: string; scopes: string[]; qr: string | null; message?: string };
   try {
-    opened = await request("POST", "/control/pair/open");
+    opened = await request("POST", "/control/pair/open", { app, qr });
   } catch (e) {
     if (e instanceof BridgeDown) {
       console.error("The bridge is not running. Start it at login with `wristline service install`, or in another terminal with `wristline start`.");
@@ -114,27 +133,60 @@ async function cmdPair(): Promise<number> {
     }
     throw e;
   }
-  console.log("Pairing window open for 5 minutes.");
-  console.log("Open Wristline on your watch, pick this Mac, then type the code it shows:");
+  if (opened.ok === false) {
+    console.error(opened.message ?? "Couldn't open a pairing window.");
+    return 1;
+  }
+  const appName = opened.app ?? "wristline";
+  console.log(`Pairing window open for 5 minutes${appName === "wristline" ? "" : ` for ${appName}`}.`);
+  if (opened.scopes?.length) console.log(`The device will be allowed: ${opened.scopes.join(", ")}`);
+  if (opened.qr) {
+    const art = await renderQr(opened.qr);
+    if (art) console.log(art);
+    else console.log("(Install the optional `uqr` package to draw the QR code here.)");
+    console.log(`Scan this with the app, or paste: ${opened.qr}`);
+    console.log("If the device can't scan, type the code it shows instead.");
+  } else {
+    console.log("Open Wristline on your watch, pick this Mac, then type the code it shows:");
+  }
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY });
   let lines: AsyncIterableIterator<string> | null = null;
   if (!process.stdin.isTTY) lines = rl[Symbol.asyncIterator]();
+  // QR pairing finishes on the bridge without typing: poll for it while the prompt waits.
+  const stop = new AbortController();
+  let pairedByQr: { deviceId: string; deviceName: string } | null = null;
+  const poll = opened.qr
+    ? (async () => {
+        while (!stop.signal.aborted) {
+          await new Promise((r) => setTimeout(r, 500));
+          const st = await request("GET", "/control/pair/state").catch(() => null);
+          if (st && !st.open) {
+            pairedByQr = st.paired ?? null;
+            stop.abort();
+          }
+        }
+      })()
+    : null;
+  const stopped = new Promise<null>((resolve) => stop.signal.addEventListener("abort", () => resolve(null)));
   const ask = async (): Promise<string | null> => {
     const remaining = opened.expiresAt - Date.now();
-    if (remaining <= 0) return null;
+    if (remaining <= 0 || stop.signal.aborted) return null;
     if (lines) {
       process.stdout.write("Code: ");
-      const r = await lines.next();
-      return r.done ? null : r.value;
+      const r = await Promise.race([lines.next(), stopped]);
+      return !r || r.done ? null : r.value;
     }
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), remaining);
+    const onStop = () => ac.abort();
+    stop.signal.addEventListener("abort", onStop);
     try {
       return await rl.question("Code: ", { signal: ac.signal });
     } catch {
       return null;
     } finally {
       clearTimeout(t);
+      stop.signal.removeEventListener("abort", onStop);
     }
   };
   let cancelled = false;
@@ -145,6 +197,11 @@ async function cmdPair(): Promise<number> {
   try {
     for (;;) {
       const input = await ask();
+      if (pairedByQr) {
+        const p = pairedByQr as { deviceId: string; deviceName: string };
+        console.log(`\nPaired with "${p.deviceName}". Device id: ${p.deviceId}`);
+        return 0;
+      }
       if (input === null || cancelled) {
         await request("POST", "/control/pair/close").catch(() => undefined);
         console.log(cancelled ? "\nPairing cancelled." : "\nPairing window closed.");
@@ -164,6 +221,8 @@ async function cmdPair(): Promise<number> {
       if (r.reason === "locked" || r.reason === "not_pairing") return 1;
     }
   } finally {
+    stop.abort();
+    await poll;
     rl.close();
   }
 }
@@ -462,7 +521,7 @@ async function main(): Promise<number> {
     case "relay":
       return cmdRelay(args);
     case "pair":
-      return cmdPair();
+      return cmdPair(args);
     case "devices":
       return cmdDevices(args);
     case "unpair":

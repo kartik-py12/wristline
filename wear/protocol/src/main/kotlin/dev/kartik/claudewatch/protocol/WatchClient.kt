@@ -131,9 +131,18 @@ class WatchClient(
      * Pairs with the bridge at [target] using [code]. On success calls [onPaired] (store the
      * credentials there), closes the pairing socket and continues in auth mode with reconnects.
      */
-    fun pair(target: HostPort, code: PairingCode, onPaired: suspend (Credentials) -> Unit) {
+    fun pair(target: HostPort, code: PairingCode, onPaired: suspend (Credentials) -> Unit) =
+        pairWithSecret(target, code.secretBytes(), onPaired)
+
+    /**
+     * Pairs using the one-time secret from the Mac's QR code (PROTOCOL.md 2b) instead of a typed
+     * code: the Mac checks it by itself, so nobody types anything. Dials the first address in the QR.
+     */
+    fun pair(qr: QrPairing, onPaired: suspend (Credentials) -> Unit) = pairWithSecret(qr.addrs.first(), qr.secretBytes(), onPaired)
+
+    private fun pairWithSecret(target: HostPort, secret: ByteArray, onPaired: suspend (Credentials) -> Unit) {
         restart {
-            when (val out = runOnce(direct(target), Mode.Pair(code), attempt = 0)) {
+            when (val out = runOnce(direct(target), Mode.Pair(secret), attempt = 0)) {
                 is Outcome.Paired -> {
                     onPaired(out.credentials)
                     authLoop(out.credentials)
@@ -260,7 +269,7 @@ class WatchClient(
     }
 
     private sealed interface Mode {
-        data class Pair(val code: PairingCode) : Mode
+        class Pair(val secret: ByteArray) : Mode
         data class Auth(val creds: Credentials) : Mode
     }
 
@@ -343,7 +352,7 @@ class WatchClient(
         live = conn
 
         val secret = when (mode) {
-            is Mode.Pair -> mode.code.secretBytes()
+            is Mode.Pair -> mode.secret
             is Mode.Auth -> B64.decode(mode.creds.deviceSecret)
         }
         val hs = WatchHandshake(
