@@ -33,6 +33,14 @@ Out of scope:
 - Attacks that need an already unlocked paired watch or an already compromised Mac.
 - Exposing port 47821 to the internet against the docs' advice.
 
+## Device scopes
+
+Every paired device belongs to one app (today: Wristline) and holds explicit scopes. The bridge
+checks them on every message both ways, so only a device that holds `permissions.answer` sees
+permission prompts or can answer them, and only `sessions.read` devices see session text. Records
+from before scopes existed are migrated to Wristline with every Wristline scope. See PROTOCOL.md
+section 4a.
+
 ## Known issues
 
 These are open and tracked; fixes are planned.

@@ -30,7 +30,7 @@ Usage:
                                   Use a self-hosted relay so the watch reaches this Mac from any
                                   network (docs/RELAY.md). Without arguments: show its state
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
-  wristline devices            List paired watches
+  wristline devices            List paired devices with their app and scopes
   wristline unpair <deviceId>  Forget a watch
   wristline install-hooks [--yes] [--settings <file>] [--absolute]
   wristline uninstall-hooks [--yes] [--settings <file>]
@@ -178,7 +178,8 @@ async function cmdDevices(): Promise<number> {
     return 0;
   }
   for (const d of devices) {
-    console.log(`${d.deviceId}  ${d.deviceName}  paired ${ago(d.pairedAt)}  last seen ${ago(d.lastSeenAt)}${d.connected ? "  (connected)" : ""}`);
+    console.log(`${d.deviceId}  ${d.deviceName}  [${d.app ?? "wristline"}]  paired ${ago(d.pairedAt)}  last seen ${ago(d.lastSeenAt)}${d.connected ? "  (connected)" : ""}`);
+    if (Array.isArray(d.scopes)) console.log(`    scopes: ${d.scopes.join(", ") || "(none)"}`);
   }
   return 0;
 }

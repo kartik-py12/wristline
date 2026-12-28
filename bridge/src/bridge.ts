@@ -39,6 +39,7 @@ import { AccountsHub } from "./accountsHub.js";
 import { TerminalApp } from "./terminal.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
 import { InsightService, type Insight } from "./insight.js";
+import { AppRegistry, WRISTLINE_APP_ID, type AppDefinition } from "./hub/apps.js";
 import { loadHistory, TranscriptTailer } from "./transcript.js";
 
 export interface BridgeOptions {
@@ -60,6 +61,15 @@ export interface BridgeOptions {
   terminal?: TerminalApp;
   agents?: BackgroundAgents;
   accounts?: AccountStore;
+  /** Extra in-process apps (besides the built-in Wristline app). Used by tests and embedders. */
+  apps?: InProcessApp[];
+}
+
+/** An app whose messages are handled inside the hub process. */
+export interface InProcessApp {
+  definition: AppDefinition;
+  /** A device of this app sent a message its scopes allow. Reply with conn.send (scope-checked too). */
+  onMessage(conn: WatchConnection, msg: Record<string, any>): void;
 }
 
 interface PairWindow {
@@ -101,6 +111,8 @@ export class Bridge implements ConnectionHost {
   private probedTty = new Map<string, { ok: boolean; at: number }>();
   readonly agents: BackgroundAgents;
   readonly accounts: AccountsHub;
+  readonly apps: AppRegistry;
+  private appHandlers = new Map<string, InProcessApp>();
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -115,6 +127,11 @@ export class Bridge implements ConnectionHost {
     this.insights = opts.insights ?? new InsightService();
     this.terminal = opts.terminal ?? new TerminalApp();
     this.agents = opts.agents ?? new BackgroundAgents();
+    this.apps = new AppRegistry();
+    for (const a of opts.apps ?? []) {
+      this.apps.register(a.definition);
+      this.appHandlers.set(a.definition.id, a);
+    }
     this.accounts = new AccountsHub({
       store: this.store,
       accounts: opts.accounts ?? new AccountStore(opts.stateDir ?? defaultStateDir(), opts.claudeDir ?? defaultClaudeHome()),
@@ -348,6 +365,23 @@ export class Bridge implements ConnectionHost {
     }
   }
 
+  /** Plain `wristline pair` pairs a Wristline watch with every Wristline scope. */
+  pairGrant(): { app: string; scopes: string[] } {
+    return { app: WRISTLINE_APP_ID, scopes: this.apps.defaultScopes(WRISTLINE_APP_ID)! };
+  }
+
+  /** The one outbound choke point: a message leaves only if the device's app and scopes cover its type. */
+  mayDeliver(conn: WatchConnection, msg: Record<string, unknown>): boolean {
+    const g = this.apps.checkOutbound(conn.device, String(msg.t));
+    if (!g.ok) log.debug(`not sent to ${conn.label()}: ${String(msg.t)} (${g.code})`);
+    return g.ok;
+  }
+
+  /** Open connections whose devices may answer Claude Code permission prompts. */
+  private permissionAnswerers(): WatchConnection[] {
+    return this.openConns().filter((c) => this.apps.checkOutbound(c.device, "permission.request").ok && this.apps.checkInbound(c.device, "permission.respond").ok);
+  }
+
   handshakeFailed(ip: string): void {
     this.limiter.fail(ip);
   }
@@ -377,10 +411,33 @@ export class Bridge implements ConnectionHost {
 
   message(conn: WatchConnection, m: Json): void {
     const id = typeof m.id === "string" ? m.id : undefined;
-    switch (m.t) {
-      case "ping":
-        conn.send({ t: "pong", id });
+    // Scope check before anything else: a device only reaches its own app, and only what its scopes allow.
+    const gate = this.apps.checkInbound(conn.device, m.t);
+    if (!gate.ok) {
+      if (gate.code === "forbidden") log.info(`Refused ${String(m.t).slice(0, 40)} from ${conn.label()}: not in its scopes`);
+      conn.send({ t: "error", code: gate.code, message: gate.message, id });
+      return;
+    }
+    if (m.t === "ping") {
+      conn.send({ t: "pong", id });
+      return;
+    }
+    const app = conn.device!.app;
+    if (app !== WRISTLINE_APP_ID) {
+      const h = this.appHandlers.get(app);
+      if (!h) {
+        conn.send({ t: "error", code: "app_unavailable", message: "This app is not running on the Mac", id });
         return;
+      }
+      h.onMessage(conn, m);
+      return;
+    }
+    this.wristlineMessage(conn, m, id);
+  }
+
+  /** The built-in Wristline app: messages from watches (already scope-checked). */
+  private wristlineMessage(conn: WatchConnection, m: Json, id: string | undefined): void {
+    switch (m.t) {
       case "sessions.list":
         conn.send({ t: "sessions", id, sessions: this.store.list() });
         return;
@@ -575,7 +632,7 @@ export class Bridge implements ConnectionHost {
 
   /** canUseTool for SDK runs: ask the watch, deny on timeout or when no watch is connected. */
   private async askWatch(sessionId: string, tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<{ allow: boolean; message?: string }> {
-    if (!this.openConns().length) return { allow: false, message: "No watch connected to approve this" };
+    if (!this.permissionAnswerers().length) return { allow: false, message: "No watch connected to approve this" };
     const rec = this.store.get(sessionId);
     const { msg, outcome } = this.permissions.create({ sessionId, sessionName: rec?.session.name ?? sessionId, tool, input, timeoutMs: this.permTimeoutMs });
     this.markPermissionPending(sessionId, msg.requestId, msg.summary);
@@ -908,8 +965,8 @@ export class Bridge implements ConnectionHost {
     const sid = rec.session.id;
     const tool = typeof p.tool_name === "string" ? p.tool_name : "tool";
     const input = p.tool_input && typeof p.tool_input === "object" ? p.tool_input : {};
-    if (!this.openConns().length) {
-      // No watch: let Claude Code show its normal terminal prompt right away.
+    if (!this.permissionAnswerers().length) {
+      // No watch that may answer: let Claude Code show its normal terminal prompt right away.
       this.store.patch(sid, { status: "needs_permission", activity: clip(`Needs OK in terminal: ${describeTool(tool, input)}`, 60) });
       return {};
     }
@@ -1118,7 +1175,15 @@ export class Bridge implements ConnectionHost {
 
   listDevices(): Json[] {
     const online = new Set(this.openConns().map((c) => c.deviceId));
-    return this.state.devices.map((d) => ({ deviceId: d.deviceId, deviceName: d.deviceName, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt, connected: online.has(d.deviceId) }));
+    return this.state.devices.map((d) => ({
+      deviceId: d.deviceId,
+      deviceName: d.deviceName,
+      app: d.app,
+      scopes: d.scopes,
+      pairedAt: d.pairedAt,
+      lastSeenAt: d.lastSeenAt,
+      connected: online.has(d.deviceId),
+    }));
   }
 
   unpair(deviceId: unknown): boolean {
@@ -1141,7 +1206,7 @@ export class Bridge implements ConnectionHost {
       sdk: this.sdk.available,
       deepgramKey: !!(await getDeepgramKey()),
       pairing: this.pairState(),
-      watches: this.openConns().map((c) => ({ deviceId: c.deviceId, deviceName: c.deviceName, ip: c.ip, connectedAt: c.connectedAt })),
+      watches: this.openConns().map((c) => ({ deviceId: c.deviceId, deviceName: c.deviceName, app: c.device?.app ?? null, ip: c.ip, connectedAt: c.connectedAt })),
       pendingPermissions: this.permissions.list().length,
       sessions: this.store.list(),
       accounts: this.accounts.view(),

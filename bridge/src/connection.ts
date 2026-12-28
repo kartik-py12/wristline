@@ -32,6 +32,10 @@ export interface ConnectionHost {
   releasePairSlot(conn: WatchConnection): void;
   /** Called after a successful pairing to persist the device. */
   registerDevice(dev: PairedDevice): void;
+  /** App and scopes a device paired in the current window gets (chosen on the Mac). */
+  pairGrant(): { app: string; scopes: string[] };
+  /** Scope check for one outbound message (hub/apps.ts). Every send goes through it. */
+  mayDeliver(conn: WatchConnection, msg: Record<string, unknown>): boolean;
   touchDevice(deviceId: string): void;
   handshakeFailed(ip: string): void;
   authenticated(conn: WatchConnection): void;
@@ -58,7 +62,8 @@ export class WatchConnection {
   private opener: FrameOpener | null = null;
   private Z: Buffer | null = null;
   private T: Buffer | null = null;
-  private device: PairedDevice | null = null;
+  /** The paired device record once authenticated (or once pairing issued it). */
+  device: PairedDevice | null = null;
   private watchMac: Buffer | null = null;
   private confirmWaiters: Array<() => void> = [];
   private hsTimer: NodeJS.Timeout | null;
@@ -87,9 +92,10 @@ export class WatchConnection {
     return this.phase === "open";
   }
 
-  /** Send an encrypted message (no-op unless open). */
+  /** Send an encrypted message (no-op unless open, or if the device's scopes don't cover its type). */
   send(msg: Record<string, unknown>): void {
     if (this.phase !== "open" || !this.sealer) return;
+    if (!this.host.mayDeliver(this, msg)) return;
     const frame = this.sealer.seal(Buffer.from(JSON.stringify(msg), "utf8"));
     try {
       this.ws.send(frame, { binary: true });
@@ -269,14 +275,18 @@ export class WatchConnection {
     }
     this.sendPlain({ t: "confirm", mac: b64(hmac(keys.c_b, keys.T)) });
     this.openChannel(keys.k_w2b, keys.k_b2w);
+    const grant = this.host.pairGrant();
     const dev: PairedDevice = {
       deviceId: crypto.randomUUID(),
       deviceName: this.deviceName,
       deviceSecret: b64(crypto.randomBytes(32)),
       pairedAt: Date.now(),
       lastSeenAt: Date.now(),
+      app: grant.app,
+      scopes: [...grant.scopes],
     };
     this.host.registerDevice(dev);
+    this.device = dev;
     this.deviceId = dev.deviceId;
     this.send({ t: "paired", deviceId: dev.deviceId, deviceSecret: dev.deviceSecret, bridgeId: this.host.bridgeId, name: this.host.name });
     this.host.releasePairSlot(this);

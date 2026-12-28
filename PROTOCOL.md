@@ -154,6 +154,43 @@ public keys are the 65-byte uncompressed point `0x04||X||Y`.
  "ok": true}              // tool_result only
 ```
 
+## 4a. Apps and scopes (hub)
+
+The bridge is a hub that can serve more than one app. Wristline is the built-in app; other apps
+(for example a phone app with the example id `ledgerline`) can be added to the same hub.
+
+- Every paired device record belongs to **exactly one app** and holds an explicit list of that
+  app's **scopes**: `{deviceId, deviceName, deviceSecret, app, scopes, pairedAt, lastSeenAt}`.
+- Records written before apps existed have no `app`: the bridge treats them as `app: "wristline"`
+  with every Wristline scope and writes that back. Old watches keep working unchanged.
+- The bridge checks every message in both directions:
+  - **Core messages** work for any authenticated device: inbound `ping`; outbound `pong`, `ack`,
+    `error`, `paired`.
+  - `relay` (outbound) is sent only to devices whose app may use the relay (Wristline: yes).
+  - Anything else must be a type the device's app declares for that direction **and** match a
+    pattern of one of the device's scopes. A pattern is an exact type or a prefix ending in `*`.
+- Inbound refusals: `{"t":"error","code":"forbidden"|"unknown_type"|"unknown_app","message","id"}`.
+  The connection stays open.
+- Outbound refusals are silent: the message is simply not sent to that device. Broadcasts reach
+  only the devices whose scopes cover the type. Pending `permission.request`s are replayed after
+  auth only to devices that hold `permissions.answer`.
+- A Claude Code permission prompt waits for an answer only if a device that holds
+  `permissions.answer` is connected; otherwise it goes straight to the terminal prompt.
+
+### Wristline scopes
+
+| Scope | Message types |
+|---|---|
+| `sessions.read` | `sessions.list`, `sessions`, `session.subscribe`, `session.unsubscribe`, `session.snapshot`, `session.event`, `session.updated`, `session.removed`, `session.insight`, `session.history`, `projects.list`, `projects` |
+| `sessions.control` | `prompt.send`, `session.interrupt`, `session.create` |
+| `permissions.answer` | `permission.respond`, `permission.request`, `permission.resolved` |
+| `accounts.read` | `accounts.list`, `accounts`, `accounts.updated`, `account.alert` |
+| `accounts.switch` | `account.switch` |
+| `voice.stt` | `stt.*` |
+
+`wristline pair` gives a watch every Wristline scope. A device of another app can never receive
+`session.*`, `permission.*` or `accounts.*`, and its `permission.respond` is refused.
+
 ## 5. Claude Code integration (bridge only)
 
 - Hooks: `wristline install-hooks` adds hook entries to `~/.claude/settings.json`

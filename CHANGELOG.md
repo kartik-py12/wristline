@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Hub
+
+- Paired devices now belong to one app and carry explicit scopes, and the bridge checks them on every message in both directions. Before, every connection got every broadcast (including permission prompts) and any connection could answer a prompt; now only devices that hold the right scope do. Watches paired earlier become Wristline devices with every Wristline scope and keep working without re-pairing. `wristline devices` shows each device's app and scopes.
+
 ### Relay
 
 - The watch tries the Mac directly first and falls back to the relay when it can't reach it (LTE, the phone's Bluetooth link, another network), then remembers which route worked. Settings and the connection notice say when it's connected through the relay.
