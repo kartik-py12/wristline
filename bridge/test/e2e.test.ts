@@ -98,6 +98,22 @@ test("CLI end to end: start, pair, hooks, permission round trip, status, devices
   assert.ok(!bridgeLog.includes(watch.creds!.deviceSecret), "secret never logged");
   t.after(() => watch.close());
 
+  // `pair --qr` (QR only, review fix C2): no code prompt; the CLI waits and reports the QR pairing.
+  const qrProc = spawn(process.execPath, [CLI, "pair", "--qr"], { env, stdio: ["pipe", "pipe", "pipe"] });
+  let qrOut = "";
+  qrProc.stdout.on("data", (d) => (qrOut += d));
+  await waitFor(() => qrOut.includes("Only this QR code pairs"), 5000, "QR-only notice");
+  assert.ok(!qrOut.includes("Code:"), "no code prompt in a QR-only window");
+  const qrSecret = new URL(qrOut.match(/wristline:\/\/pair\?\S+/)![0]).searchParams.get("s")!;
+  const phone = await FakeWatch.pair(`ws://127.0.0.1:${wsPort}/v1`, qrSecret, "Phone (fake)");
+  const qrExit = await new Promise((r) => qrProc.on("exit", r));
+  assert.equal(qrExit, 0);
+  assert.match(qrOut, /Paired with "Phone \(fake\)"/);
+  assert.ok(!bridgeLog.includes(qrSecret), "QR secret never logged");
+  // Forget the phone again so the rest of this test sees only the watch.
+  assert.equal((await runCli(["unpair", phone.creds!.deviceId], env)).code, 0);
+  await phone.waitClosed();
+
   // Hooks through the real hook command.
   const fixture = (ev: string) => fs.readFileSync(path.join(FIXTURES, `hook-${ev}.json`), "utf8").replace("__TRANSCRIPT__", transcript);
   const r1 = await runCli(["hook", "SessionStart"], { ...env, TMUX_PANE: "%42" }, fixture("SessionStart"));

@@ -85,9 +85,14 @@ Unpairing works from either side, and the Mac always ends up forgetting the devi
   where a typed code would go. The bridge knows `S`, so it checks the confirm as soon as it
   arrives and finishes pairing with nobody typing. With 128 bits, the offline guessing that a typed
   code allows (SECURITY.md) is out of reach.
-- If the confirm doesn't match the QR secret, the connection stays waiting and the user can still
-  type the 8-digit code the device shows (fallback). Pairing is refused over the relay as before.
-- The secret dies with the window: on success, after 3 wrong typed codes, or after 5 minutes.
+- A QR window takes **only the QR secret** by default: if the confirm doesn't match it, the
+  connection is failed with `bad_code`, the mismatch counts as a wrong attempt, and the Mac refuses
+  a typed code (`/control/pair/attempt` answers `reason: "qr_only"`). This keeps phones that can
+  scan off the guessable 8-digit code. Only when the owner asks for both (`wristline pair --app <id>
+  --code-too`) does a mismatch leave the connection waiting for the 8-digit code the device shows.
+  Plain `wristline pair` (a watch, no QR) is unchanged. Pairing is refused over the relay as before.
+- The secret dies with the window: on success, after 3 wrong attempts (typed codes or QR confirms
+  that don't match), or after 5 minutes.
 
 ### Pairing UX (the code is shown on the WATCH and typed on the MAC)
 

@@ -85,6 +85,11 @@ interface PairWindow {
   scopes: string[];
   /** QR pairing: the 128-bit one-time secret shown in the QR code (PROTOCOL.md 2b). Never logged. */
   qrSecret: string | null;
+  /**
+   * Whether a code typed on the Mac may finish pairing. Always true without a QR code; in a QR window
+   * only if the owner asked for both (`--code-too`), so phones don't fall back to the guessable code.
+   */
+  typedCode: boolean;
   /** Set when the window closed because a device paired (for `pair` polling the state). */
   paired?: { deviceId: string; deviceName: string; app: string };
 }
@@ -395,12 +400,16 @@ export class Bridge implements ConnectionHost {
   pairConfirmArrived(conn: WatchConnection): void {
     const w = this.pair;
     if (!w?.qrSecret || w.pending !== conn) return;
-    void conn.tryPairingSecret(Buffer.from(w.qrSecret, "ascii"), true).then((r) => {
+    void conn.tryPairingSecret(Buffer.from(w.qrSecret, "ascii"), w.typedCode).then((r) => {
       if (r === "ok") {
         log.info(`Paired "${conn.deviceName}" with the QR code`);
         this.finishPairing(conn);
-      } else if (r === "bad_code") {
+      } else if (r === "bad_code" && w.typedCode) {
         log.info(`"${conn.deviceName}" didn't use this window's QR code; waiting for a typed code instead`);
+      } else if (r === "bad_code") {
+        // QR-only window: the connection was failed with bad_code. Count it like a wrong typed code.
+        log.info(`"${conn.deviceName}" didn't use this window's QR code; refused (this window takes only the QR code)`);
+        if (this.pair === w) this.countWrongAttempt(w, conn);
       }
     });
   }
@@ -1209,7 +1218,7 @@ export class Bridge implements ConnectionHost {
    * Opens the pairing window for [opts.app] (default Wristline). Devices of other apps pair with a
    * QR code by default; Wristline watches type a code unless [opts.qr] is set.
    */
-  openPairWindow(opts: { app?: unknown; qr?: unknown } = {}): Json {
+  openPairWindow(opts: { app?: unknown; qr?: unknown; typedCode?: unknown } = {}): Json {
     const app = typeof opts.app === "string" && opts.app ? opts.app : WRISTLINE_APP_ID;
     const def = this.apps.get(app);
     if (!def) {
@@ -1219,17 +1228,19 @@ export class Bridge implements ConnectionHost {
     const w0 = this.pair;
     if (w0 && Date.now() < w0.expiresAt) {
       if (w0.app !== app) return { ok: false, reason: "busy", message: `A pairing window for ${w0.app} is already open. Close it first.` };
-      return { ok: true, expiresAt: w0.expiresAt, alreadyOpen: true, app, scopes: w0.scopes, qr: w0.qrSecret ? this.qrUri(w0) : null };
+      return { ok: true, expiresAt: w0.expiresAt, alreadyOpen: true, app, scopes: w0.scopes, qr: w0.qrSecret ? this.qrUri(w0) : null, typedCode: w0.typedCode };
     }
     const useQr = opts.qr === undefined ? app !== WRISTLINE_APP_ID : opts.qr === true;
     const expiresAt = Date.now() + PAIR_WINDOW_MS;
     const timer = setTimeout(() => this.closePairWindow("expired"), PAIR_WINDOW_MS);
     timer.unref?.();
     const scopes = this.apps.defaultScopes(app)!;
-    this.pair = { expiresAt, wrong: 0, pending: null, timer, app, scopes, qrSecret: useQr ? newQrSecret() : null };
+    // A QR window takes only the 128-bit QR secret unless the owner asked for the typed code too.
+    const typedCode = !useQr || opts.typedCode === true;
+    this.pair = { expiresAt, wrong: 0, pending: null, timer, app, scopes, qrSecret: useQr ? newQrSecret() : null, typedCode };
     this.lastPaired = null;
-    log.info(`Pairing window open for 5 minutes (${app}${useQr ? ", QR code" : ""})`);
-    return { ok: true, expiresAt, alreadyOpen: false, app, scopes, qr: useQr ? this.qrUri(this.pair) : null };
+    log.info(`Pairing window open for 5 minutes (${app}${useQr ? (typedCode ? ", QR code or typed code" : ", QR code only") : ""})`);
+    return { ok: true, expiresAt, alreadyOpen: false, app, scopes, qr: useQr ? this.qrUri(this.pair) : null, typedCode };
   }
 
   private qrUri(w: PairWindow): string {
@@ -1260,6 +1271,7 @@ export class Bridge implements ConnectionHost {
       open: true,
       app: w.app,
       qr: !!w.qrSecret,
+      typedCode: w.typedCode,
       expiresAt: w.expiresAt,
       attemptsLeft: MAX_WRONG_CODES - w.wrong,
       waiting: w.pending ? { deviceName: w.pending.deviceName, ip: w.pending.ip } : null,
@@ -1271,6 +1283,12 @@ export class Bridge implements ConnectionHost {
     if (!w || Date.now() >= w.expiresAt) return { ok: false, reason: "not_pairing", message: "The pairing window is closed. Run `wristline pair` again." };
     const digits = typeof code === "string" ? code.replace(/[\s-]/g, "") : "";
     if (!/^\d{8}$/.test(digits)) return { ok: false, reason: "format", message: "The code is 8 digits." };
+    if (!w.typedCode)
+      return {
+        ok: false,
+        reason: "qr_only",
+        message: `This pairing window takes only the QR code. To allow a typed code too, run \`wristline pair --app ${w.app} --code-too\`.`,
+      };
     if (!w.pending) return { ok: false, reason: "no_watch", message: "No watch is waiting yet. Open Wristline, pick this Mac, then type the code it shows." };
     const conn = w.pending;
     const r: PairResult = await conn.tryPairingCode(digits);
@@ -1282,14 +1300,18 @@ export class Bridge implements ConnectionHost {
       if (this.pair?.pending === conn) this.pair.pending = null;
       return { ok: false, reason: "no_watch", message: "The watch disconnected. Pick this Mac on the watch again." };
     }
-    w.wrong += 1;
-    if (this.pair?.pending === conn) this.pair.pending = null;
-    const left = MAX_WRONG_CODES - w.wrong;
-    if (left <= 0) {
-      this.closePairWindow("too many wrong codes");
-      return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `wristline pair` again." };
-    }
+    const left = this.countWrongAttempt(w, conn);
+    if (left <= 0) return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `wristline pair` again." };
     return { ok: false, reason: "bad_code", attemptsLeft: left, message: `Wrong code. The watch will show a new code; ${left} attempt${left === 1 ? "" : "s"} left.` };
+  }
+
+  /** A wrong typed code or QR confirm: frees the slot, and closes the window at MAX_WRONG_CODES. Returns attempts left. */
+  private countWrongAttempt(w: PairWindow, conn: WatchConnection): number {
+    w.wrong += 1;
+    if (w.pending === conn) w.pending = null;
+    const left = MAX_WRONG_CODES - w.wrong;
+    if (left <= 0 && this.pair === w) this.closePairWindow("too many wrong codes");
+    return left;
   }
 
   // ---------------------------------------------------------------- devices

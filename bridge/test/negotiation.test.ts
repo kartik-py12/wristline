@@ -177,11 +177,28 @@ test("pair --app: QR pairing with the one-time secret, no typing on the Mac; pla
   }
 });
 
-test("pair: a QR window still accepts the typed code, and plain `wristline pair` is unchanged", async () => {
+test("pair: a QR window takes only the QR secret unless the owner allowed a typed code too (C2); plain `wristline pair` is unchanged", async () => {
   const tb = await startBridge({ apps: [notesHandler] });
   try {
-    await tb.ctl("POST", "/control/pair/open", { app: "notes" });
+    // QR-only (the default for `--app`): a device using a typed code is refused when its confirm
+    // arrives, each mismatch counts as a wrong attempt, and the Mac can't submit a typed code.
+    const o = await tb.ctl("POST", "/control/pair/open", { app: "notes" });
+    assert.deepEqual([o.qr !== null, o.typedCode], [true, false]);
+    assert.equal((await tb.ctl("GET", "/control/pair/state")).typedCode, false);
     const code = generateCode();
+    const r0 = await tb.ctl("POST", "/control/pair/attempt", { code });
+    assert.equal(r0.reason, "qr_only");
+    for (let i = 1; i <= 3; i++) {
+      await assert.rejects(FakeWatch.pair(tb.url, generateCode()), /bad_code/);
+      const st = await tb.ctl("GET", "/control/pair/state");
+      if (i < 3) assert.deepEqual([st.open, st.attemptsLeft, st.waiting], [true, 3 - i, null], `after ${i}`);
+      else assert.equal(st.open, false, "three wrong QR confirms close the window");
+    }
+    assert.equal(loadState(tb.stateDir).devices.length, 0);
+
+    // The owner asked for both (`--code-too`): the QR check doesn't match, the typed code still works.
+    const both = await tb.ctl("POST", "/control/pair/open", { app: "notes", typedCode: true });
+    assert.deepEqual([both.qr !== null, both.typedCode], [true, true]);
     const dp = FakeWatch.pair(tb.url, code);
     await waitFor(async () => (await tb.ctl("GET", "/control/pair/state")).waiting, 5000, "device waiting");
     await sleep(100); // the QR check runs and doesn't match
@@ -191,11 +208,11 @@ test("pair: a QR window still accepts the typed code, and plain `wristline pair`
     (await dp).close();
 
     const w = await tb.ctl("POST", "/control/pair/open");
-    assert.deepEqual([w.app, w.qr], ["wristline", null]);
+    assert.deepEqual([w.app, w.qr, w.typedCode], ["wristline", null, true]);
     assert.deepEqual(w.scopes, [...WRISTLINE_DEFAULT_SCOPES]);
     await tb.ctl("POST", "/control/pair/close");
     const wq = await tb.ctl("POST", "/control/pair/open", { qr: true });
-    assert.ok(wq.qr);
+    assert.deepEqual([!!wq.qr, wq.typedCode], [true, false]);
     await tb.ctl("POST", "/control/pair/close");
     assert.equal(WRISTLINE_APP.proto[0], 1);
   } finally {
