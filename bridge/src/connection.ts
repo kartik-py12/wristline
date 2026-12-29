@@ -65,6 +65,8 @@ export class WatchConnection {
   deviceName = "watch";
   readonly subs = new Set<string>();
   readonly connectedAt = Date.now();
+  /** Opaque connection id (what workers address replies to; docs/HUB-WORKER-API.md). */
+  readonly connId = crypto.randomBytes(6).toString("hex");
   private lastRecv = Date.now();
   private sealer: FrameSealer | null = null;
   private opener: FrameOpener | null = null;
@@ -100,6 +102,11 @@ export class WatchConnection {
 
   get isOpen(): boolean {
     return this.phase === "open";
+  }
+
+  /** How this socket reached the hub: its own listener ("lan") or the relay. */
+  get route(): "lan" | "relay" {
+    return this.allowPair ? "lan" : "relay";
   }
 
   /** Send an encrypted message (no-op unless open, or if the device's scopes don't cover its type). */

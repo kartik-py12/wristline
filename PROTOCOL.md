@@ -271,6 +271,22 @@ Apps agree on their own protocol version **inside** the encrypted channel:
 - Unknown message types still get `error{code:"unknown_type"}` and the socket stays open, so a new
   client talking to an older bridge sees `unknown_type` for `hub.hello` and falls back.
 
+## 4d. Worker apps and routes
+
+Apps other than Wristline run as separate worker processes that the hub supervises; the hub ↔
+worker interface is docs/HUB-WORKER-API.md. On the device side nothing changes beyond section 4c,
+except these:
+
+- Every connection has a route: `lan` (the hub's own listener) or `relay`. Apps other than
+  Wristline are **LAN-only** unless the owner runs `wristline apps relay <id> on`. A relayed
+  connection of a LAN-only app gets `{"t":"error","code":"policy_lan_only"}` right after auth and
+  is closed; the `relay` announcement is never sent to that app's devices. Wristline keeps using
+  both routes.
+- `{"t":"error","code":"app_unavailable"}`: the app's worker is down (restarting or stopped after
+  repeated crashes). The connection stays open.
+- Apps that list the `stt` service use the hub's speech-to-text messages (`stt.*`, section 4)
+  exactly as watches do; the Deepgram key never leaves the Mac.
+
 ## 5. Claude Code integration (bridge only)
 
 - Hooks: `wristline install-hooks` adds hook entries to `~/.claude/settings.json`

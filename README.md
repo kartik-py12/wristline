@@ -39,6 +39,7 @@ I run a lot of Claude Code sessions in my terminal and wear a Galaxy Watch7 LTE.
 - **Works away from home.** On the same Wi-Fi the watch talks to the Mac directly. Anywhere else (LTE, your phone's Bluetooth, the office) it falls back to an optional relay you host yourself, which only ever sees encrypted frames. See [docs/RELAY.md](docs/RELAY.md).
 - **Starts by itself.** `wristline service install` runs the bridge at login, and the watch reconnects on its own when the Mac changes networks or wakes up.
 - **Several Claude accounts.** Switch the account new sessions use with one tap; running sessions keep going. See each account's 5-hour and weekly use as rings, get a buzz at 80%, 95% and at the limit, and move a limit-stopped session to another account to carry on. Logins stay in Claude Code's own storage. See [bridge/README.md](bridge/README.md#several-claude-accounts).
+- **A hub for your own apps.** The Mac bridge can host other apps next to Wristline, each as its own supervised process with its own paired devices and scopes, so a device of one app can never see or approve Claude Code sessions. Local network only unless you allow the relay. See [docs/HUB-WORKER-API.md](docs/HUB-WORKER-API.md).
 
 <details>
 <summary>More screens</summary>

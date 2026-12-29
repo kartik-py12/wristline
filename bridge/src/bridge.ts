@@ -43,6 +43,11 @@ import { AppRegistry, WRISTLINE_APP_ID, type AppDefinition } from "./hub/apps.js
 import { checkRevokeToken, isStale } from "./hub/revoke.js";
 import { implicitWristline, negotiate } from "./hub/negotiate.js";
 import { lanAddresses, newQrSecret, pairingUri } from "./hub/qr.js";
+import { CORE_INBOUND, CORE_OUTBOUND } from "./hub/apps.js";
+import { loadAppsConfig, type WorkerConfig } from "./hub/appsConfig.js";
+import { HUB_FEATURES, HUB_VERSION } from "./hub/negotiate.js";
+import { RPC, RpcCallError } from "./hub/rpc.js";
+import { DEFAULT_WORKER_TIMINGS, WorkerSupervisor, type WorkerTimings } from "./hub/worker.js";
 import { loadHistory, TranscriptTailer } from "./transcript.js";
 
 export interface BridgeOptions {
@@ -66,6 +71,10 @@ export interface BridgeOptions {
   accounts?: AccountStore;
   /** Extra in-process apps (besides the built-in Wristline app). Used by tests and embedders. */
   apps?: InProcessApp[];
+  /** Start worker apps from apps.json (default true). */
+  workers?: boolean;
+  /** Supervisor timings (tests shorten them). */
+  workerTimings?: Partial<WorkerTimings>;
 }
 
 /** An app whose messages are handled inside the hub process. */
@@ -128,6 +137,8 @@ export class Bridge implements ConnectionHost {
   readonly accounts: AccountsHub;
   readonly apps: AppRegistry;
   private appHandlers = new Map<string, InProcessApp>();
+  /** Worker apps (separate processes) by app id. */
+  readonly workers = new Map<string, WorkerSupervisor>();
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -231,12 +242,14 @@ export class Bridge implements ConnectionHost {
     if (this.opts.mdns !== false) this.ad = await advertise(this.wsPort, this.state.bridgeId, this.name);
     this.startRelay();
     this.warnStaleDevices();
+    if (this.opts.workers !== false) this.reloadWorkers();
     log.info(`Bridge ${this.state.bridgeId} "${this.name}" listening: watches on 0.0.0.0:${this.wsPort}${WS_PATH}, hooks on 127.0.0.1:${this.hookPort}`);
   }
 
   async stop(): Promise<void> {
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
+    await Promise.all([...this.workers.values()].map((w) => w.stop()));
     this.accounts.close();
     this.relay?.stop();
     this.relay = null;
@@ -367,6 +380,7 @@ export class Bridge implements ConnectionHost {
     this.state.devices.push(dev);
     saveState(this.state, this.stateDirPath);
     this.relay?.updateKeys();
+    this.workers.get(dev.app)?.notify("app.devicePaired", this.deviceInfo(dev));
     log.info(`Paired "${dev.deviceName}" (${dev.deviceId})`);
   }
 
@@ -416,6 +430,7 @@ export class Bridge implements ConnectionHost {
 
   /** The one outbound choke point: a message leaves only if the device's app and scopes cover its type. */
   mayDeliver(conn: WatchConnection, msg: Record<string, unknown>): boolean {
+    if (conn.device && !CORE_OUTBOUND.has(String(msg.t)) && !this.apps.routeAllowed(conn.device.app, conn.route)) return false;
     const g = this.apps.checkOutbound(conn.device, String(msg.t));
     if (!g.ok) log.debug(`not sent to ${conn.label()}: ${String(msg.t)} (${g.code})`);
     return g.ok;
@@ -434,6 +449,12 @@ export class Bridge implements ConnectionHost {
     log.info(`Watch connected: ${conn.label()}`);
     // Wristline watches that never send hub.hello speak Wristline protocol 1 (PROTOCOL.md 4c).
     if (conn.device?.app === WRISTLINE_APP_ID) conn.negotiated = implicitWristline();
+    // An app that is LAN-only (the default for apps other than Wristline) can't be used through the relay.
+    if (conn.device && this.apps.get(conn.device.app) && !this.apps.routeAllowed(conn.device.app, conn.route)) {
+      conn.send({ t: "error", code: "policy_lan_only", message: "This app only works on the Mac's own network. The owner can allow the relay with `wristline apps relay <id> on`." });
+      conn.close(1008, "policy_lan_only");
+      return;
+    }
     // Tell the watch where to find us when it's away from this network (null clears it).
     conn.send({ t: "relay", url: this.state.relayUrl ?? null });
     if (conn.device?.app === WRISTLINE_APP_ID) for (const p of this.permissions.list()) conn.send(p as unknown as Json);
@@ -441,6 +462,9 @@ export class Bridge implements ConnectionHost {
 
   closed(conn: WatchConnection): void {
     this.conns.delete(conn);
+    if (conn.negotiated && conn.device && conn.device.app !== WRISTLINE_APP_ID) {
+      this.workers.get(conn.device.app)?.notify("app.disconnected", { conn: conn.connId, deviceId: conn.deviceId });
+    }
     const streams = this.stt.get(conn);
     if (streams) for (const s of streams.values()) s.abort();
     this.stt.delete(conn);
@@ -494,20 +518,54 @@ export class Bridge implements ConnectionHost {
       return;
     }
     const app = conn.device!.app;
+    if (!this.apps.routeAllowed(app, conn.route)) {
+      conn.send({ t: "error", code: "policy_lan_only", message: "This app only works on the Mac's own network", id });
+      return;
+    }
     if (app !== WRISTLINE_APP_ID) {
       if (!conn.negotiated) {
         conn.send({ t: "error", code: "hello_required", message: "Send hub.hello first", id });
         return;
       }
-      const h = this.appHandlers.get(app);
-      if (!h) {
-        conn.send({ t: "error", code: "app_unavailable", message: "This app is not running on the Mac", id });
+      // Shared hub service: speech to text through the Mac's Deepgram key (the key never leaves the hub).
+      if (m.t.startsWith("stt.") && this.apps.get(app)?.services?.includes("stt")) {
+        this.sttMessage(conn, m, id);
         return;
       }
-      h.onMessage(conn, m);
+      const h = this.appHandlers.get(app);
+      if (h) {
+        h.onMessage(conn, m);
+        return;
+      }
+      const w = this.workers.get(app);
+      if (w?.notify("app.message", { conn: conn.connId, deviceId: conn.deviceId, message: m })) return;
+      conn.send({ t: "error", code: "app_unavailable", message: "This app is not running on the Mac", id });
       return;
     }
     this.wristlineMessage(conn, m, id);
+  }
+
+  /** Speech to text (Deepgram on the Mac), for Wristline and for apps that list the "stt" service. */
+  private sttMessage(conn: WatchConnection, m: Json, id: string | undefined): void {
+    switch (m.t) {
+      case "stt.start":
+        void this.sttStart(conn, m).then((r) => {
+          log.info(`Watch voice: ${r.ok ? "Deepgram stream open" : `refused (${r.error})`}`);
+          conn.send({ t: "ack", id, ...r });
+        });
+        return;
+      case "stt.audio": {
+        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
+        if (s && typeof m.data === "string" && m.data.length <= 256 * 1024) s.audio(Buffer.from(m.data, "base64"));
+        return;
+      }
+      case "stt.stop": {
+        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
+        if (s) s.stop();
+        else if (typeof m.streamId === "string") conn.send({ t: "stt.end", streamId: m.streamId });
+        return;
+      }
+    }
   }
 
   /** hub.hello: agree on the app protocol version and features (PROTOCOL.md 4c). */
@@ -532,6 +590,7 @@ export class Bridge implements ConnectionHost {
     // A client that says nothing about itself still counts as negotiated.
     conn.negotiated = { ...r.negotiated, client: r.negotiated.client ?? { name: "", version: "" } };
     conn.send({ ...r.welcome, id });
+    if (dev.app !== WRISTLINE_APP_ID) this.workers.get(dev.app)?.notify("app.connected", this.connInfo(conn));
   }
 
   /** The built-in Wristline app: messages from watches (already scope-checked). */
@@ -614,22 +673,10 @@ export class Bridge implements ConnectionHost {
         return;
       }
       case "stt.start":
-        void this.sttStart(conn, m).then((r) => {
-          log.info(`Watch voice: ${r.ok ? "Deepgram stream open" : `refused (${r.error})`}`);
-          conn.send({ t: "ack", id, ...r });
-        });
+      case "stt.audio":
+      case "stt.stop":
+        this.sttMessage(conn, m, id);
         return;
-      case "stt.audio": {
-        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
-        if (s && typeof m.data === "string" && m.data.length <= 256 * 1024) s.audio(Buffer.from(m.data, "base64"));
-        return;
-      }
-      case "stt.stop": {
-        const s = typeof m.streamId === "string" ? this.stt.get(conn)?.get(m.streamId) : undefined;
-        if (s) s.stop();
-        else if (typeof m.streamId === "string") conn.send({ t: "stt.end", streamId: m.streamId });
-        return;
-      }
       default:
         conn.send({ t: "error", code: "unknown_type", message: `Unknown message type ${String(m.t).slice(0, 40)}`, id });
     }
@@ -1212,6 +1259,166 @@ export class Bridge implements ConnectionHost {
     }
   }
 
+  // ---------------------------------------------------------------- worker apps (docs/HUB-WORKER-API.md)
+
+  /** (Re)reads apps.json: starts new or re-enabled workers, stops removed or disabled ones. */
+  reloadWorkers(): { ok: boolean; errors: string[] } {
+    const { apps, errors } = loadAppsConfig(this.stateDirPath);
+    for (const e of errors) log.warn(e);
+    const want = new Map(apps.filter((a) => a.enabled).map((a) => [a.id, a]));
+    for (const [id, w] of this.workers) {
+      if (!want.has(id)) {
+        void w.stop();
+        this.workers.delete(id);
+        this.apps.unregister(id);
+      }
+    }
+    for (const cfg of want.values()) {
+      if (this.appHandlers.has(cfg.id)) {
+        errors.push(`${cfg.id}: an in-process app already uses this id`);
+        continue;
+      }
+      const cur = this.workers.get(cfg.id);
+      if (cur) {
+        const changed = JSON.stringify({ ...cur.cfg, relay: false }) !== JSON.stringify({ ...cfg, relay: false });
+        cur.cfg = cfg;
+        this.applyRelayOptIn(cfg);
+        if (changed) void cur.restart();
+        continue;
+      }
+      const w = new WorkerSupervisor(cfg, this.workerHost, { ...DEFAULT_WORKER_TIMINGS, ...this.opts.workerTimings });
+      this.workers.set(cfg.id, w);
+      w.start();
+    }
+    return { ok: errors.length === 0, errors };
+  }
+
+  private applyRelayOptIn(cfg: WorkerConfig): void {
+    if (!this.apps.get(cfg.id)) return;
+    this.apps.setOptIn(cfg.id, "relay", cfg.relay);
+    // Connections that came through the relay and are no longer allowed are closed.
+    if (!this.apps.routeAllowed(cfg.id, "relay")) {
+      for (const c of this.openConns()) if (c.device?.app === cfg.id && c.route === "relay") c.close(1008, "policy_lan_only");
+    }
+    for (const c of this.openConns()) if (c.device?.app === cfg.id && c.route === "lan") c.send({ t: "relay", url: this.state.relayUrl ?? null });
+  }
+
+  private connInfo(c: WatchConnection): Json {
+    return {
+      conn: c.connId,
+      deviceId: c.deviceId,
+      deviceName: c.deviceName,
+      scopes: c.device?.scopes ?? [],
+      proto: c.negotiated?.proto ?? null,
+      features: c.negotiated?.features ?? [],
+      client: c.negotiated?.client ?? null,
+      route: c.route,
+    };
+  }
+
+  private deviceInfo(d: PairedDevice): Json {
+    const online = this.openConns().filter((c) => c.deviceId === d.deviceId).map((c) => c.connId);
+    return { deviceId: d.deviceId, deviceName: d.deviceName, scopes: d.scopes, pairedAt: d.pairedAt, lastSeenAt: d.lastSeenAt, conns: online };
+  }
+
+  /** Everything a worker may ask of the hub, each call already pinned to the worker's own app. */
+  private readonly workerHost = {
+    hub: () => ({ version: HUB_VERSION, features: [...HUB_FEATURES] }),
+    registerApp: (def: AppDefinition): string | null => {
+      if (this.appHandlers.has(def.id)) return "an in-process app already uses this id";
+      try {
+        this.apps.register(def);
+      } catch (e) {
+        return (e as Error).message;
+      }
+      const cfg = this.workers.get(def.id)?.cfg;
+      if (cfg) this.apps.setOptIn(def.id, "relay", cfg.relay);
+      return null;
+    },
+    workerDown: (appId: string) => log.info(`Worker ${appId} is down; its devices get app_unavailable until it is back`),
+    workerUp: (appId: string) => {
+      const w = this.workers.get(appId);
+      for (const c of this.openConns()) if (c.device?.app === appId && c.negotiated) w?.notify("app.connected", this.connInfo(c));
+    },
+    relayOptedIn: (appId: string) => this.apps.relayAllowed(appId),
+    devices: (appId: string) => this.state.devices.filter((d) => d.app === appId).map((d) => this.deviceInfo(d)),
+    send: (appId: string, p: Record<string, unknown>) => this.workerSend(appId, p),
+    close: (appId: string, p: Record<string, unknown>) => {
+      let closed = 0;
+      for (const c of this.workerTargets(appId, p)) {
+        c.close(typeof p.code === "number" && p.code >= 4000 && p.code < 5000 ? p.code : 1000, "closed by app");
+        closed++;
+      }
+      return { closed };
+    },
+  };
+
+  /** Connections of [appId] a worker call addresses: one `conn`, every conn of one `deviceId`, or `broadcast`. */
+  private workerTargets(appId: string, p: Record<string, unknown>): WatchConnection[] {
+    const mine = this.openConns().filter((c) => c.device?.app === appId && c.negotiated);
+    if (typeof p.conn === "string") {
+      const c = mine.find((x) => x.connId === p.conn);
+      if (!c) throw new RpcCallError(RPC.NOT_CONNECTED, "No such connection of this app");
+      return [c];
+    }
+    if (typeof p.deviceId === "string") {
+      if (!this.state.devices.some((d) => d.deviceId === p.deviceId && d.app === appId)) throw new RpcCallError(RPC.FORBIDDEN, "Not a device of this app");
+      return mine.filter((c) => c.deviceId === p.deviceId);
+    }
+    if (p.broadcast === true) return mine;
+    throw new RpcCallError(RPC.INVALID_PARAMS, "Give conn, deviceId or broadcast: true");
+  }
+
+  /** Types a worker may never send: they belong to the hub core. */
+  private static readonly WORKER_FORBIDDEN = new Set(["paired", "relay", "hub.welcome", "device.unpaired", "pong", "revoked"]);
+
+  private workerSend(appId: string, p: Record<string, unknown>): { delivered: number } {
+    const m = p.message as Json;
+    if (!m || typeof m !== "object" || Array.isArray(m) || typeof m.t !== "string") throw new RpcCallError(RPC.INVALID_PARAMS, "message must be an object with a string t");
+    if (Bridge.WORKER_FORBIDDEN.has(m.t)) throw new RpcCallError(RPC.FORBIDDEN, `${m.t} is reserved for the hub`);
+    if (Buffer.byteLength(JSON.stringify(m)) > 512 * 1024 - 1024) throw new RpcCallError(RPC.INVALID_PARAMS, "message too large (max about 511 KB)");
+    const targets = this.workerTargets(appId, p);
+    let delivered = 0;
+    for (const c of targets) {
+      const g = this.apps.checkOutbound(c.device, m.t);
+      if (!g.ok) {
+        if (typeof p.conn === "string") throw new RpcCallError(RPC.FORBIDDEN, g.message);
+        continue;
+      }
+      if (!this.mayDeliver(c, m)) continue;
+      c.send(m);
+      delivered++;
+    }
+    return { delivered };
+  }
+
+  /** `wristline apps` */
+  appsStatus(): Json[] {
+    const out: Json[] = [];
+    for (const a of this.apps.list()) {
+      const w = this.workers.get(a.id);
+      out.push({
+        id: a.id,
+        kind: a.id === WRISTLINE_APP_ID ? "built-in" : this.appHandlers.has(a.id) ? "in-process" : "worker",
+        proto: a.proto,
+        scopes: Object.keys(a.scopes),
+        routes: this.apps.routes(a.id),
+        devices: this.state.devices.filter((d) => d.app === a.id).length,
+        connected: this.openConns().filter((c) => c.device?.app === a.id).length,
+        ...(w ? { worker: w.status() } : {}),
+      });
+    }
+    for (const [id, w] of this.workers) if (!this.apps.get(id)) out.push({ id, kind: "worker", worker: w.status(), devices: this.state.devices.filter((d) => d.app === id).length });
+    return out;
+  }
+
+  async restartWorker(id: unknown): Promise<Json> {
+    const w = typeof id === "string" ? this.workers.get(id) : undefined;
+    if (!w) return { ok: false, message: "No such worker app" };
+    await w.restart();
+    return { ok: true, worker: w.status() };
+  }
+
   // ---------------------------------------------------------------- pairing (driven by the CLI)
 
   /**
@@ -1343,6 +1550,7 @@ export class Bridge implements ConnectionHost {
     saveState(this.state, this.stateDirPath);
     this.relay?.updateKeys();
     log.info(`Forgot "${dev.deviceName}" (${dev.app}, ${deviceId}): ${why}`);
+    this.workers.get(dev.app)?.notify("app.deviceRemoved", { deviceId });
     for (const c of [...this.conns]) if (c.deviceId === deviceId) c.close(closeCode, "unpaired");
     return true;
   }
@@ -1453,6 +1661,12 @@ export class Bridge implements ConnectionHost {
         case "POST /control/pair/close":
           this.closePairWindow("cancelled");
           return send(200, { ok: true });
+        case "GET /control/apps":
+          return send(200, { apps: this.appsStatus() });
+        case "POST /control/apps/reload":
+          return send(200, this.reloadWorkers());
+        case "POST /control/apps/restart":
+          return send(200, await this.restartWorker(body.id));
         case "GET /control/devices":
           return send(200, { devices: this.listDevices() });
         case "GET /control/relay":

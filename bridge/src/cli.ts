@@ -13,6 +13,7 @@ import { log } from "./log.js";
 import { loadState, saveState } from "./state.js";
 import { isStale } from "./hub/revoke.js";
 import { renderQr } from "./hub/qr.js";
+import { loadAppsConfig, saveAppsConfig, validateWorkerConfig, workerConfigFor } from "./hub/appsConfig.js";
 import { runInTmux } from "./tmux.js";
 import { spawn } from "node:child_process";
 import { AccountStore, MAIN_ID, shellInit, type AccountView, type UsageWindow } from "./accounts.js";
@@ -40,6 +41,10 @@ Usage:
   wristline devices revoke <deviceId>
                                   Forget a device; its secret stops working at once
   wristline unpair <deviceId>  Same as devices revoke
+  wristline apps                 Apps on this hub and the state of each worker
+  wristline apps add <id> <file> [args...]
+                                  Add a worker app (docs/HUB-WORKER-API.md); LAN-only by default
+  wristline apps remove <id> | relay <id> on|off | enable|disable <id> | restart <id>
   wristline install-hooks [--yes] [--settings <file>] [--absolute]
   wristline uninstall-hooks [--yes] [--settings <file>]
   claude-watch hook <Event>       (run by Claude Code) forward a hook event to the bridge
@@ -496,6 +501,106 @@ async function cmdRelay(args: string[]): Promise<number> {
   return 0;
 }
 
+/** `wristline apps`: worker apps on this hub (docs/HUB-WORKER-API.md). */
+async function cmdApps(args: string[]): Promise<number> {
+  const [sub = "list", ...rest] = args;
+  const dir = stateDir();
+  const reload = async (): Promise<void> => {
+    try {
+      const r = await request("POST", "/control/apps/reload");
+      for (const e of r.errors ?? []) console.error(e);
+    } catch (e) {
+      if (!(e instanceof BridgeDown)) throw e;
+      console.log("The bridge isn't running; this takes effect when it starts.");
+    }
+  };
+  if (sub === "add") {
+    const [id, file, ...extra] = rest;
+    if (!id || !file) {
+      console.error("Usage: wristline apps add <id> <worker file> [args...]");
+      return 1;
+    }
+    if (!fs.existsSync(file)) {
+      console.error(`No such file: ${file}`);
+      return 1;
+    }
+    const cfg = workerConfigFor(id, file, extra);
+    const bad = validateWorkerConfig(cfg);
+    if (bad) {
+      console.error(bad);
+      return 1;
+    }
+    const { apps } = loadAppsConfig(dir);
+    if (apps.some((a) => a.id === id)) {
+      console.error(`${id} is already added. Remove it first: wristline apps remove ${id}`);
+      return 1;
+    }
+    saveAppsConfig(dir, [...apps, cfg]);
+    console.log(`Added ${id}: ${[cfg.command, ...cfg.args].join(" ")}`);
+    console.log(`It works on this Mac's network only. Pair a device for it with: wristline pair --app ${id}`);
+    await reload();
+    return 0;
+  }
+  if (sub === "remove") {
+    const id = rest[0];
+    const { apps } = loadAppsConfig(dir);
+    if (!id || !apps.some((a) => a.id === id)) {
+      console.error(`Usage: wristline apps remove <id>   (added: ${apps.map((a) => a.id).join(", ") || "none"})`);
+      return 1;
+    }
+    saveAppsConfig(dir, apps.filter((a) => a.id !== id));
+    console.log(`Removed ${id}. Its paired devices stay listed until you revoke them (wristline devices).`);
+    await reload();
+    return 0;
+  }
+  if (sub === "relay" || sub === "enable" || sub === "disable") {
+    const id = rest[0];
+    const on = sub === "relay" ? rest[1] : sub === "enable" ? "on" : "off";
+    const { apps } = loadAppsConfig(dir);
+    const i = apps.findIndex((a) => a.id === id);
+    if (i < 0 || (on !== "on" && on !== "off")) {
+      console.error("Usage: wristline apps relay <id> on|off   |   wristline apps enable|disable <id>");
+      return 1;
+    }
+    if (sub === "relay") apps[i] = { ...apps[i], relay: on === "on" };
+    else apps[i] = { ...apps[i], enabled: on === "on" };
+    saveAppsConfig(dir, apps);
+    console.log(sub === "relay" ? `${id}: relay ${on === "on" ? "allowed (still end-to-end encrypted; the relay sees timing and sizes)" : "off (this Mac's network only)"}` : `${id}: ${on === "on" ? "enabled" : "disabled"}`);
+    await reload();
+    return 0;
+  }
+  if (sub === "restart") {
+    try {
+      const r = await request("POST", "/control/apps/restart", { id: rest[0] });
+      console.log(r.ok ? `Restarted ${rest[0]}.` : r.message);
+      return r.ok ? 0 : 1;
+    } catch (e) {
+      if (!(e instanceof BridgeDown)) throw e;
+      console.error("The bridge isn't running.");
+      return 1;
+    }
+  }
+  if (sub !== "list") {
+    console.error("Usage: wristline apps [list | add <id> <file> | remove <id> | relay <id> on|off | enable|disable <id> | restart <id>]");
+    return 1;
+  }
+  try {
+    const { apps } = await request("GET", "/control/apps");
+    for (const a of apps) {
+      const w = a.worker;
+      const state = w ? `${w.state}${w.pid ? ` pid ${w.pid}` : ""}${w.restarts ? `, ${w.restarts} restart(s)` : ""}` : "running";
+      console.log(`${a.id}  [${a.kind}]  ${state}  routes: ${(a.routes ?? []).join("+") || "-"}  devices: ${a.devices ?? 0}${a.connected ? ` (${a.connected} connected)` : ""}`);
+      if (w?.lastError) console.log(`    last error: ${w.lastError}`);
+    }
+    return 0;
+  } catch (e) {
+    if (!(e instanceof BridgeDown)) throw e;
+  }
+  console.log("wristline  [built-in]");
+  for (const a of loadAppsConfig(dir).apps) console.log(`${a.id}  [worker]  ${a.enabled ? "starts with the bridge" : "disabled"}  relay: ${a.relay ? "on" : "off"}`);
+  return 0;
+}
+
 function printService(r: ServiceResult): number {
   for (const l of r.lines) (r.ok ? console.log : console.error)(l);
   return r.ok ? 0 : 1;
@@ -536,6 +641,8 @@ async function main(): Promise<number> {
       return cmdPair(args);
     case "devices":
       return cmdDevices(args);
+    case "apps":
+      return cmdApps(args);
     case "unpair":
       return cmdUnpair(args);
     case "install-hooks":
