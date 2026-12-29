@@ -2,8 +2,9 @@
  * `claude-watch hook <Event>`: run by Claude Code for each hook event.
  * Must never slow down or break Claude Code: always exits 0, quickly when the bridge is down.
  */
-import { hookPort } from "./config.js";
+import { hookPort, stateDir } from "./config.js";
 import { request } from "./control.js";
+import { PrivateSessions } from "./hub/private.js";
 
 function readStdin(maxBytes = 16 * 1024 * 1024): Promise<string> {
   return new Promise((resolve) => {
@@ -30,6 +31,13 @@ export async function runHook(event: string): Promise<void> {
     if (v && typeof v === "object") payload = v;
   } catch {
     /* send what we have */
+  }
+  // Private sessions (own CLAUDE_CONFIG_DIR, marked folders): send nothing, so Claude Code behaves
+  // as if Wristline weren't installed. PROTOCOL.md 5a.
+  try {
+    if (new PrivateSessions(stateDir()).isPrivate({ cwd: payload.cwd, configDir: process.env.CLAUDE_CONFIG_DIR, transcriptPath: payload.transcript_path })) return;
+  } catch {
+    /* can't tell: carry on as before */
   }
   payload._event = event;
   payload._ts = ts;

@@ -48,6 +48,7 @@ import { loadAppsConfig, type WorkerConfig } from "./hub/appsConfig.js";
 import { HUB_FEATURES, HUB_VERSION } from "./hub/negotiate.js";
 import { RPC, RpcCallError } from "./hub/rpc.js";
 import { DEFAULT_WORKER_TIMINGS, WorkerSupervisor, type WorkerTimings } from "./hub/worker.js";
+import { appsDataRoot, loadPrivate, PrivateSessions, transcriptCwd } from "./hub/private.js";
 import { loadHistory, TranscriptTailer } from "./transcript.js";
 
 export interface BridgeOptions {
@@ -139,6 +140,10 @@ export class Bridge implements ConnectionHost {
   private appHandlers = new Map<string, InProcessApp>();
   /** Worker apps (separate processes) by app id. */
   readonly workers = new Map<string, WorkerSupervisor>();
+  /** Sessions that must never show on the watch (private config dirs, marked folders). */
+  private privateSessions!: PrivateSessions;
+  /** Discovered transcripts already judged private, so discovery doesn't re-read them every minute. */
+  private privateSkipped = new Set<string>();
   private history = new Map<string, { size: number; events: WatchEvent[] }>();
   private insightTimers = new Map<string, NodeJS.Timeout>();
   private removedAt = new Map<string, number>();
@@ -194,6 +199,7 @@ export class Bridge implements ConnectionHost {
   // ---------------------------------------------------------------- lifecycle
 
   async start(): Promise<void> {
+    this.privateSessions = new PrivateSessions(this.stateDirPath);
     this.state = loadState(this.stateDirPath);
     this.token = createControlToken(this.stateDirPath);
     this.name = this.opts.name ?? (await macDisplayName());
@@ -981,6 +987,12 @@ export class Bridge implements ConnectionHost {
     const ev = String(p.hook_event_name ?? p._event ?? "");
     const sid = p.session_id;
     if (typeof sid !== "string" || !sid || sid.length > 200) return null;
+    // Private sessions are ignored entirely (the hook client normally doesn't even send them).
+    const why = this.privateSessions.reason({ cwd: p.cwd, configDir: p._config_dir, transcriptPath: p.transcript_path });
+    if (why) {
+      this.forgetPrivate(sid, why);
+      return null;
+    }
     const now = Date.now();
     const hookTs = typeof p._ts === "number" ? p._ts : now;
     const rec = this.store.ensure(sid, { cwd: typeof p.cwd === "string" ? p.cwd : undefined });
@@ -1133,6 +1145,11 @@ export class Bridge implements ConnectionHost {
     for (const f of found.slice(0, 100)) {
       const gone = this.removedAt.get(f.sessionId);
       if (gone !== undefined && f.mtimeMs <= gone) continue; // forgotten and not written since
+      if (this.privateSkipped.has(f.sessionId)) continue;
+      if (!this.store.get(f.sessionId) && this.privateSessions.isPrivate({ transcriptPath: f.file, cwd: await transcriptCwd(f.file) })) {
+        this.privateSkipped.add(f.sessionId);
+        continue;
+      }
       if (this.store.get(f.sessionId)) {
         if (!this.tailer.isTracking(f.sessionId)) void this.tailer.track(f.sessionId, f.file);
         continue;
@@ -1151,6 +1168,7 @@ export class Bridge implements ConnectionHost {
     // in Claude Code's pid files; without this they'd vanish from the watch after a bridge restart.
     for (const [sid, live] of await liveSessionInfo(this.claudeDirPath)) {
       if (this.store.get(sid) || this.removedAt.has(sid) || !live.cwd) continue;
+      if (this.privateSkipped.has(sid) || this.privateSessions.isPrivate({ cwd: live.cwd })) continue;
       if (live.cwd.includes("claude-watch-insight") || (live.kind && live.kind !== "interactive" && live.kind !== "bg")) continue; // our own helper runs
       const rec = this.store.ensure(sid, { cwd: live.cwd, ts: live.startedAt });
       rec.session.status = "waiting_input";
@@ -1259,6 +1277,31 @@ export class Bridge implements ConnectionHost {
     }
   }
 
+  // ---------------------------------------------------------------- private sessions (PROTOCOL.md 5a)
+
+  /** Drops a session that turned out to be private, wherever it was seen. */
+  private forgetPrivate(sid: string, why: string): void {
+    const first = !this.privateSkipped.has(sid);
+    this.privateSkipped.add(sid);
+    if (this.store.get(sid)) this.store.remove(sid);
+    if (first) log.info(`Ignoring a private session (${why})`);
+  }
+
+  /** Re-reads private.json and removes sessions it now covers. */
+  reloadPrivate(): Json {
+    const cfg = this.privateSessions.reload();
+    this.privateSkipped.clear();
+    let removed = 0;
+    for (const rec of [...this.store.all()]) {
+      const why = this.privateSessions.reason({ cwd: rec.session.cwd, transcriptPath: rec.transcriptPath });
+      if (why) {
+        this.forgetPrivate(rec.session.id, why);
+        removed++;
+      }
+    }
+    return { ok: true, ...cfg, builtIn: [appsDataRoot(this.stateDirPath)], removed };
+  }
+
   // ---------------------------------------------------------------- worker apps (docs/HUB-WORKER-API.md)
 
   /** (Re)reads apps.json: starts new or re-enabled workers, stops removed or disabled ones. */
@@ -1286,7 +1329,7 @@ export class Bridge implements ConnectionHost {
         if (changed) void cur.restart();
         continue;
       }
-      const w = new WorkerSupervisor(cfg, this.workerHost, { ...DEFAULT_WORKER_TIMINGS, ...this.opts.workerTimings });
+      const w = new WorkerSupervisor(cfg, this.workerHost, { ...DEFAULT_WORKER_TIMINGS, ...this.opts.workerTimings }, appsDataRoot(this.stateDirPath));
       this.workers.set(cfg.id, w);
       w.start();
     }
@@ -1661,6 +1704,10 @@ export class Bridge implements ConnectionHost {
         case "POST /control/pair/close":
           this.closePairWindow("cancelled");
           return send(200, { ok: true });
+        case "GET /control/private":
+          return send(200, { ...loadPrivate(this.stateDirPath), builtIn: [appsDataRoot(this.stateDirPath)] });
+        case "POST /control/private/reload":
+          return send(200, this.reloadPrivate());
         case "GET /control/apps":
           return send(200, { apps: this.appsStatus() });
         case "POST /control/apps/reload":

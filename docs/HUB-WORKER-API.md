@@ -65,10 +65,15 @@ The worker gets a minimal environment, not the hub's:
 | `WRISTLINE_APP_ID` | the app id from `apps.json` |
 | `WRISTLINE_WORKER` | `1` |
 | `CLAUDE_WATCH_INTERNAL` | `1` (any `claude` the worker runs is hidden from Wristline's session list) |
+| `WRISTLINE_APP_DATA` | `~/.claude-watch/apps/<id>`, created with mode 0700: the app's own data folder. Claude Code sessions whose config dir or working directory is in here are private (PROTOCOL.md 5a). |
 | anything in the entry's `env` | as given |
 
-No `CLAUDE_CONFIG_DIR`, API keys or Deepgram key are passed. If the worker runs Claude Code, it
-should use its own `CLAUDE_CONFIG_DIR`, outside `~/.claude` and the account folders.
+No `CLAUDE_CONFIG_DIR`, API keys or Deepgram key are passed. If the worker runs Claude Code, give
+it its own `CLAUDE_CONFIG_DIR` and working directory **inside `WRISTLINE_APP_DATA`** (for example
+`$WRISTLINE_APP_DATA/claude` and `$WRISTLINE_APP_DATA/work`), never `~/.claude` or an account
+folder. Wristline then never lists those sessions and its hooks ignore them (PROTOCOL.md 5a), on
+top of `CLAUDE_WATCH_INTERNAL=1`. An app that keeps data elsewhere can add that folder with
+`wristline private add <dir>` or `wristline private add-config <dir>`.
 
 ## 3. Framing
 
