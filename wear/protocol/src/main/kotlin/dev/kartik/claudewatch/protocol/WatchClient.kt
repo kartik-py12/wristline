@@ -181,6 +181,17 @@ class WatchClient(
         }
     }
 
+    /**
+     * Tells the Mac to forget this watch over the live connection. True once the Mac confirmed.
+     * False when not connected or no answer came: fall back to [Revoke] with a [PendingRevoke].
+     */
+    suspend fun unpairOnMac(): Boolean = try {
+        (request { Out.deviceUnpair(it) } as? Inbound.DeviceUnpaired)?.ok == true
+    } catch (e: Exception) {
+        if (e is kotlinx.coroutines.CancellationException && e !is kotlinx.coroutines.TimeoutCancellationException) throw e
+        false
+    }
+
     // ------------------------------------------------------------------------------------------
 
     @Volatile private var currentCreds: Credentials? = null

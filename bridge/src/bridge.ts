@@ -40,6 +40,7 @@ import { TerminalApp } from "./terminal.js";
 import { Tmux, validSocket, type PaneRef } from "./tmux.js";
 import { InsightService, type Insight } from "./insight.js";
 import { AppRegistry, WRISTLINE_APP_ID, type AppDefinition } from "./hub/apps.js";
+import { checkRevokeToken, isStale } from "./hub/revoke.js";
 import { loadHistory, TranscriptTailer } from "./transcript.js";
 
 export interface BridgeOptions {
@@ -215,6 +216,7 @@ export class Bridge implements ConnectionHost {
     this.every(2_000, () => this.accounts.tick());
     if (this.opts.mdns !== false) this.ad = await advertise(this.wsPort, this.state.bridgeId, this.name);
     this.startRelay();
+    this.warnStaleDevices();
     log.info(`Bridge ${this.state.bridgeId} "${this.name}" listening: watches on 0.0.0.0:${this.wsPort}${WS_PATH}, hooks on 127.0.0.1:${this.hookPort}`);
   }
 
@@ -365,6 +367,14 @@ export class Bridge implements ConnectionHost {
     }
   }
 
+  revokeDevice(deviceId: string, token: Buffer): "revoked" | "bad_token" {
+    const dev = this.findDevice(deviceId);
+    if (!dev) return "revoked";
+    if (!checkRevokeToken(dev, token)) return "bad_token";
+    this.removeDevice(deviceId, "revoked by the device with its revoke token");
+    return "revoked";
+  }
+
   /** Plain `wristline pair` pairs a Wristline watch with every Wristline scope. */
   pairGrant(): { app: string; scopes: string[] } {
     return { app: WRISTLINE_APP_ID, scopes: this.apps.defaultScopes(WRISTLINE_APP_ID)! };
@@ -434,6 +444,13 @@ export class Bridge implements ConnectionHost {
     }
     if (m.t === "ping") {
       conn.send({ t: "pong", id });
+      return;
+    }
+    if (m.t === "device.unpair") {
+      // The user unpaired on the device: answer first, then forget it (which closes this socket).
+      const devId = conn.deviceId!;
+      conn.send({ t: "device.unpaired", id, ok: true });
+      this.removeDevice(devId, "unpaired on the device", 1000);
       return;
     }
     const app = conn.device!.app;
@@ -1196,18 +1213,34 @@ export class Bridge implements ConnectionHost {
       scopes: d.scopes,
       pairedAt: d.pairedAt,
       lastSeenAt: d.lastSeenAt,
+      stale: isStale(d),
       connected: online.has(d.deviceId),
     }));
   }
 
+  /** `wristline unpair <id>` / `wristline devices revoke <id>` on the Mac. */
   unpair(deviceId: unknown): boolean {
-    const before = this.state.devices.length;
+    return typeof deviceId === "string" && this.removeDevice(deviceId, "removed on the Mac");
+  }
+
+  /** Forget a device everywhere: state file, relay host keys, open connections. */
+  private removeDevice(deviceId: string, why: string, closeCode = 1008): boolean {
+    const dev = this.findDevice(deviceId);
+    if (!dev) return false;
     this.state.devices = this.state.devices.filter((d) => d.deviceId !== deviceId);
-    if (this.state.devices.length === before) return false;
     saveState(this.state, this.stateDirPath);
     this.relay?.updateKeys();
-    for (const c of [...this.conns]) if (c.deviceId === deviceId) c.close(1008, "unpaired");
+    log.info(`Forgot "${dev.deviceName}" (${dev.app}, ${deviceId}): ${why}`);
+    for (const c of [...this.conns]) if (c.deviceId === deviceId) c.close(closeCode, "unpaired");
     return true;
+  }
+
+  private warnStaleDevices(): void {
+    for (const d of this.state.devices) {
+      if (!isStale(d)) continue;
+      const days = Math.floor((Date.now() - (d.lastSeenAt ?? d.pairedAt)) / 86_400_000);
+      log.warn(`"${d.deviceName}" (${d.app}) hasn't connected for ${days} days. If it's lost or gone: wristline devices revoke ${d.deviceId}`);
+    }
   }
 
   async status(): Promise<Json> {

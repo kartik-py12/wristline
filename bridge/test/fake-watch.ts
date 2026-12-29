@@ -222,6 +222,29 @@ export class FakeWatch {
   }
 }
 
+// ------------------------------------------------------------------ revoke (PROTOCOL.md 2a)
+
+/** revokeToken = HMAC(HKDF(deviceSecret, salt "wristline revoke v1", info "revoke"), deviceId). Hand-rolled HKDF. */
+export function revokeTokenFor(creds: Pick<WatchCreds, "deviceId" | "deviceSecret">): Buffer {
+  const key = hkdf32(Buffer.from("wristline revoke v1", "ascii"), Buffer.from(creds.deviceSecret, "base64"), "revoke");
+  return mac(key, Buffer.from(creds.deviceId, "ascii"));
+}
+
+/** Opens a socket, sends the plaintext `revoke` first frame and resolves with the hub's first reply. */
+export function sendRevoke(url: string, deviceId: string, token: Buffer, timeoutMs = 5000): Promise<Msg> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url);
+    const t = setTimeout(() => (ws.terminate(), reject(new Error("no answer to revoke"))), timeoutMs);
+    ws.on("open", () => ws.send(JSON.stringify({ t: "revoke", v: 1, deviceId, token: token.toString("base64") })));
+    ws.on("message", (d) => {
+      clearTimeout(t);
+      resolve(JSON.parse(d.toString()));
+      ws.close();
+    });
+    ws.on("error", (e) => (clearTimeout(t), reject(e)));
+  });
+}
+
 // ------------------------------------------------------------------ CLI
 
 async function cli(): Promise<void> {

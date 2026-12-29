@@ -32,6 +32,11 @@ export interface ConnectionHost {
   releasePairSlot(conn: WatchConnection): void;
   /** Called after a successful pairing to persist the device. */
   registerDevice(dev: PairedDevice): void;
+  /**
+   * A device that was unpaired on its side presents its one-way revoke token (PROTOCOL.md 2a).
+   * "revoked" also covers a device the hub no longer knows (revoking is idempotent).
+   */
+  revokeDevice(deviceId: string, token: Buffer): "revoked" | "bad_token";
   /** App and scopes a device paired in the current window gets (chosen on the Mac). */
   pairGrant(): { app: string; scopes: string[] };
   /** Scope check for one outbound message (hub/apps.ts). Every send goes through it. */
@@ -172,6 +177,7 @@ export class WatchConnection {
       return this.fail("bad_hello", "Malformed JSON");
     }
     if (this.phase === "hello" && msg?.t === "hello") return this.onHello(msg);
+    if (this.phase === "hello" && msg?.t === "revoke") return this.onRevoke(msg);
     if ((this.phase === "confirm" || this.phase === "pairwait") && msg?.t === "confirm") return this.onConfirm(msg);
     this.host.handshakeFailed(this.ip);
     this.fail("bad_hello", "Unexpected handshake message");
@@ -224,6 +230,21 @@ export class WatchConnection {
     } else {
       this.phase = "confirm";
     }
+  }
+
+  /** First frame `revoke`: delete the record if the token matches, answer `revoked`, close. Allowed over the relay too. */
+  private onRevoke(msg: any): void {
+    const token = fromB64(msg.token, 32);
+    if (msg.v !== PROTOCOL_VERSION || typeof msg.deviceId !== "string" || !msg.deviceId || msg.deviceId.length > 100 || !token) {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_hello", "Malformed revoke");
+    }
+    if (this.host.revokeDevice(msg.deviceId, token) === "bad_token") {
+      this.host.handshakeFailed(this.ip);
+      return this.fail("bad_token", "That revoke token does not match this device");
+    }
+    this.sendPlain({ t: "revoked", deviceId: msg.deviceId });
+    this.close(1000, "revoked");
   }
 
   private onConfirm(msg: any): void {

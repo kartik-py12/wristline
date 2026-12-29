@@ -23,6 +23,8 @@ import dev.kartik.claudewatch.protocol.ConnState
 import dev.kartik.claudewatch.protocol.Credentials
 import dev.kartik.claudewatch.protocol.Inbound
 import dev.kartik.claudewatch.protocol.Relay
+import dev.kartik.claudewatch.protocol.Revoke
+import dev.kartik.claudewatch.protocol.RevokeResult
 import dev.kartik.claudewatch.protocol.SessionStatus
 import dev.kartik.claudewatch.protocol.Signal
 import dev.kartik.claudewatch.protocol.WatchClient
@@ -36,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -99,12 +102,14 @@ class AppGraph(val context: Context) {
         }
 
         scope.launch { connectionWatchdog() }
+        scope.launch { revokeLoop() }
         registerScreenOn()
 
         // Main thread: lifecycle observers must be added there.
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 _foreground.value = true
+                revokeWake.trySend(Unit)
                 connectIfPaired()
                 client.nudge()
                 if (_credentials.value != null && settings.value.stayConnected) ConnectionService.start(context)
@@ -259,13 +264,62 @@ class AppGraph(val context: Context) {
         if (_foreground.value && settings.value.stayConnected) ConnectionService.start(context)
     }
 
+    /**
+     * Unpair (PROTOCOL.md 2a). The deviceSecret is deleted from storage right away and only a
+     * one-way revoke token is kept. If the Mac is connected it is told now (`device.unpair`);
+     * otherwise the token is sent the next time the Mac can be reached, directly or via the relay.
+     */
     fun unpair() {
-        client.disconnect()
-        network.releaseWifi(NetworkBinder.HOLDER_CONNECTION)
-        core.clear()
+        val creds = _credentials.value
+        if (creds != null) secureStore.addPendingRevoke(Revoke.pendingFor(creds))
         secureStore.clear()
         _credentials.value = null
+        core.clear()
         ConnectionService.stop(context)
+        scope.launch {
+            val told = creds != null && client.isConnected && withTimeoutOrNull(4_000) { client.unpairOnMac() } == true
+            client.disconnect()
+            network.releaseWifi(NetworkBinder.HOLDER_CONNECTION)
+            if (told && creds != null) {
+                secureStore.removePendingRevoke(creds.deviceId)
+                Log.d("ClaudeWatch", "Mac forgot this watch")
+            }
+            revokeWake.trySend(Unit)
+        }
+    }
+
+    private val revokeWake = Channel<Unit>(Channel.CONFLATED)
+
+    /**
+     * Sends pending revoke tokens until each Mac has confirmed. Retries with backoff (30 s up to
+     * 30 min) and right after an unpair or the app coming to the front.
+     */
+    private suspend fun revokeLoop() {
+        var wait = REVOKE_RETRY_MIN_MS
+        while (true) {
+            val pending = secureStore.pendingRevokes()
+            if (pending.isEmpty()) {
+                revokeWake.receive()
+                wait = REVOKE_RETRY_MIN_MS
+                continue
+            }
+            var progress = false
+            for (p in pending) {
+                val res = try {
+                    Revoke.send(p, httpClientFor = { network.clientFor(it) })
+                } catch (e: Exception) {
+                    RevokeResult.UNREACHABLE
+                }
+                if (res != RevokeResult.UNREACHABLE) {
+                    secureStore.removePendingRevoke(p.deviceId)
+                    progress = true
+                    Log.d("ClaudeWatch", "revoke on ${p.bridgeName}: $res")
+                }
+            }
+            if (progress) continue
+            withTimeoutOrNull(wait) { revokeWake.receive() }
+            wait = (wait * 2).coerceAtMost(REVOKE_RETRY_MAX_MS)
+        }
     }
 
     private suspend fun onSignal(signal: Signal) {
@@ -329,6 +383,8 @@ class AppGraph(val context: Context) {
     companion object {
         private const val STUCK_CONNECTING_MS = 25_000L
         private const val REDISCOVER_EVERY_MS = 60_000L
+        private const val REVOKE_RETRY_MIN_MS = 30_000L
+        private const val REVOKE_RETRY_MAX_MS = 30 * 60_000L
 
         fun get(context: Context): AppGraph = (context.applicationContext as ClaudeWatchApp).graph
 

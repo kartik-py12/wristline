@@ -21,7 +21,10 @@ object Relay {
     fun room(creds: Credentials): String = room(B64.decode(creds.deviceSecret), creds.deviceId)
 
     /** wss://relay.example.com -> wss://relay.example.com/v1/join/<room> */
-    fun joinUrl(relayUrl: String, creds: Credentials): String = "${relayUrl.trimEnd('/')}/v1/join/${room(creds)}"
+    fun joinUrl(relayUrl: String, creds: Credentials): String = joinUrlForRoom(relayUrl, room(creds))
+
+    /** Same, from a room kept without the secret (a pending revoke, see [Revoke]). */
+    fun joinUrlForRoom(relayUrl: String, room: String): String = "${relayUrl.trimEnd('/')}/v1/join/$room"
 
     /**
      * Null if [url] is acceptable, otherwise a reason. wss:// to any host. Plain ws:// only where the
