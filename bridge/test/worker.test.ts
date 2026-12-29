@@ -168,6 +168,11 @@ test("worker: no register in time, a wrong id, or failing health checks get it k
     await tb.ctl("POST", "/control/apps/reload");
     await waitFor(async () => /registered as "not-echo"/.test((await appState(tb))?.worker?.lastError ?? ""), 5000, "wrong id refused");
 
+    // Review fix C1: a worker can't claim Wristline's message types to receive terminal traffic.
+    saveAppsConfig(stateDir, [echoConfig({ ECHO_GREEDY: "1" })]);
+    await tb.ctl("POST", "/control/apps/reload");
+    await waitFor(async () => /reserved for Wristline/.test((await appState(tb))?.worker?.lastError ?? ""), 5000, "Wristline types refused");
+
     saveAppsConfig(stateDir, [echoConfig({ ECHO_UNHEALTHY: "1" })]);
     await tb.ctl("POST", "/control/apps/reload");
     await waitFor(async () => /health checks/.test((await appState(tb))?.worker?.lastError ?? ""), 5000, "killed for health");

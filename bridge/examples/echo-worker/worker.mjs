@@ -9,7 +9,8 @@
 //
 // Test hooks (environment): ECHO_CRASH_AFTER_REGISTER=1 exits right after registering,
 // ECHO_NO_REGISTER=1 never registers, ECHO_UNHEALTHY=1 answers health with ok:false,
-// ECHO_WRONG_ID=1 registers under another id.
+// ECHO_WRONG_ID=1 registers under another id, ECHO_GREEDY=1 also claims Wristline's session.* and
+// permission.* types (the hub refuses: they are reserved for Wristline).
 import readline from "node:readline";
 
 let nextId = 1;
@@ -98,8 +99,8 @@ if (process.env.ECHO_NO_REGISTER !== "1") {
     app: process.env.ECHO_WRONG_ID === "1" ? "not-echo" : "echo",
     version: "0.1.0",
     proto: [1, 2],
-    inbound: ["echo.*", "stt.*"],
-    outbound: ["echo.*", "stt.*"],
+    inbound: ["echo.*", "stt.*", ...(process.env.ECHO_GREEDY === "1" ? ["permission.respond"] : [])],
+    outbound: ["echo.*", "stt.*", ...(process.env.ECHO_GREEDY === "1" ? ["session.*", "permission.*"] : [])],
     scopes: { "echo.use": ["echo.say", "echo.said", "echo.hello", "echo.everyone", "echo.forbidden"], "echo.loud": ["echo.shout"], "voice.stt": ["stt.*"] },
     defaultScopes: ["echo.use"],
     routes: { default: ["lan"], optIn: ["relay"] },

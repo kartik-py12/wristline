@@ -152,7 +152,11 @@ States reported by `wristline apps` and `GET /control/apps`: `stopped`, `startin
 
 Reserved, refused in `inbound`/`outbound`: `ping`, `pong`, `ack`, `error`, `paired`, `relay`,
 `revoke`, `revoked`, `hello`, `confirm`, and everything under `hub.` and `device.`. (`ack` and
-`error` may still be **sent** by the worker as replies; see `hub.send`.)
+`error` may still be **sent** by the worker as replies; see `hub.send`.) Wristline's own types are
+reserved too, in `inbound`, `outbound` and scopes: `session`, `sessions`, `projects`, `permission`,
+`account`, `accounts` and `prompt`, each with everything under it, and any pattern that could match
+them (such as `s*`). `stt.*` stays shared. A register that claims one is refused, and the hub only
+ever sends its own Claude Code traffic to Wristline devices.
 
 Result:
 
