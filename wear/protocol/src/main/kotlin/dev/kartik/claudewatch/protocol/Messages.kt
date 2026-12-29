@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
@@ -185,6 +186,17 @@ sealed interface Inbound {
     data class RelayInfo(val url: String?) : Inbound
     /** The Mac forgot this watch after our `device.unpair` (PROTOCOL.md 2a). */
     data class DeviceUnpaired(val id: String?, val ok: Boolean) : Inbound { override val replyTo get() = id }
+    /** Answer to hub.hello (PROTOCOL.md 4c): the agreed app protocol version and what this device may do. */
+    data class HubWelcome(
+        val id: String?,
+        val app: String,
+        val proto: Int,
+        val features: List<String>,
+        val scopes: List<String>,
+        val routes: List<String>,
+        val hubVersion: Int,
+        val hubFeatures: List<String>,
+    ) : Inbound { override val replyTo get() = id }
     data class Unknown(val type: String, val raw: JsonObject) : Inbound
 }
 
@@ -266,6 +278,15 @@ object Wire {
                     bridgeId = o.reqStr("bridgeId"),
                     name = o.str("name") ?: "Mac",
                 )
+                "hub.welcome" -> {
+                    val hub = o["hub"] as? JsonObject
+                    val policy = o["policy"] as? JsonObject
+                    Inbound.HubWelcome(
+                        o.str("id"), o.reqStr("app"), o.int("proto") ?: throw ProtocolException("missing proto"),
+                        decodeList(o["features"]), decodeList(o["scopes"]), decodeList(policy?.get("routes")),
+                        hub?.int("version") ?: 0, decodeList(hub?.get("features")),
+                    )
+                }
                 "device.unpaired" -> Inbound.DeviceUnpaired(o.str("id"), o.bool("ok") ?: false)
                 "relay" -> Inbound.RelayInfo(o.str("url")?.trim()?.takeIf { it.isNotEmpty() })
                 else -> Inbound.Unknown(t, o)
@@ -336,6 +357,14 @@ object Out {
     }
     fun sttAudio(streamId: String, pcm16le: ByteArray) = msg("stt.audio") { put("streamId", streamId); put("data", B64.encode(pcm16le)) }
     fun sttStop(streamId: String) = msg("stt.stop") { put("streamId", streamId) }
+    /** Agree on the app protocol (PROTOCOL.md 4c). [apps]: app id to supported [min, max]. */
+    fun hubHello(id: String, apps: Map<String, IntRange>, features: List<String> = emptyList(), clientName: String? = null, clientVersion: String? = null) =
+        msg("hub.hello") {
+            put("id", id)
+            put("apps", buildJsonObject { apps.forEach { (k, r) -> put(k, buildJsonArray { add(JsonPrimitive(r.first)); add(JsonPrimitive(r.last)) }) } })
+            put("features", buildJsonArray { features.forEach { add(JsonPrimitive(it)) } })
+            if (clientName != null || clientVersion != null) put("client", buildJsonObject { put("name", clientName ?: ""); put("version", clientVersion ?: "") })
+        }
     /** Ask the Mac to forget this watch now (PROTOCOL.md 2a). */
     fun deviceUnpair(id: String) = msg("device.unpair") { put("id", id) }
 

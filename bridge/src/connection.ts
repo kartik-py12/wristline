@@ -21,6 +21,7 @@ import {
 import { KEEPALIVE_SILENCE_MS, PROTOCOL_VERSION } from "./config.js";
 import { log } from "./log.js";
 import type { PairedDevice } from "./state.js";
+import type { Negotiated } from "./hub/negotiate.js";
 
 export interface ConnectionHost {
   bridgeId: string;
@@ -39,6 +40,8 @@ export interface ConnectionHost {
   revokeDevice(deviceId: string, token: Buffer): "revoked" | "bad_token";
   /** App and scopes a device paired in the current window gets (chosen on the Mac). */
   pairGrant(): { app: string; scopes: string[] };
+  /** A pairing client's confirm arrived (QR pairing checks it right away; PROTOCOL.md 2b). */
+  pairConfirmArrived(conn: WatchConnection): void;
   /** Scope check for one outbound message (hub/apps.ts). Every send goes through it. */
   mayDeliver(conn: WatchConnection, msg: Record<string, unknown>): boolean;
   touchDevice(deviceId: string): void;
@@ -69,6 +72,8 @@ export class WatchConnection {
   private T: Buffer | null = null;
   /** The paired device record once authenticated (or once pairing issued it). */
   device: PairedDevice | null = null;
+  /** App protocol agreed in hub.hello / hub.welcome (null until then; PROTOCOL.md 4c). */
+  negotiated: Negotiated | null = null;
   private watchMac: Buffer | null = null;
   private confirmWaiters: Array<() => void> = [];
   private hsTimer: NodeJS.Timeout | null;
@@ -257,6 +262,7 @@ export class WatchConnection {
       if (this.watchMac) return this.fail("bad_hello", "Duplicate confirm");
       this.watchMac = mac;
       for (const w of this.confirmWaiters.splice(0)) w();
+      this.host.pairConfirmArrived(this);
       return;
     }
     // auth
@@ -277,6 +283,15 @@ export class WatchConnection {
 
   /** Called by the pairing flow with the code the user typed in the terminal. Never logs the code. */
   async tryPairingCode(code: string): Promise<PairResult> {
+    return this.tryPairingSecret(Buffer.from(code, "ascii"));
+  }
+
+  /**
+   * Checks the client's confirm against pairing secret [S] (typed code or QR secret, as ASCII) and
+   * completes pairing if it matches. On a mismatch the connection is failed with bad_code, unless
+   * [keepOnMismatch] (a QR check that didn't match may still be followed by a typed code).
+   */
+  async tryPairingSecret(S: Buffer, keepOnMismatch = false): Promise<PairResult> {
     if (this.phase !== "pairwait") return "gone";
     if (!this.watchMac) {
       await new Promise<void>((resolve) => {
@@ -289,9 +304,9 @@ export class WatchConnection {
       if (this.phase !== "pairwait") return "gone";
       if (!this.watchMac) return "no_confirm";
     }
-    const keys = deriveKeys(this.Z!, this.T!, Buffer.from(code, "ascii"));
+    const keys = deriveKeys(this.Z!, this.T!, S);
     if (!safeEqual(hmac(keys.c_w, keys.T), this.watchMac)) {
-      this.fail("bad_code", "The code typed on the Mac did not match.");
+      if (!keepOnMismatch) this.fail("bad_code", "The code typed on the Mac did not match.");
       return "bad_code";
     }
     this.sendPlain({ t: "confirm", mac: b64(hmac(keys.c_b, keys.T)) });

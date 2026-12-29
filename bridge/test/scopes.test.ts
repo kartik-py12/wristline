@@ -116,7 +116,8 @@ test("scopes: another app's device gets no session or permission traffic and can
       assert.equal(r.t, "error", t);
       assert.ok(["unknown_type", "forbidden"].includes(r.code), `${t}: ${r.code}`);
     }
-    // Its own app works, within its scopes.
+    // Its own app works, within its scopes, once it has said which protocol it speaks.
+    assert.equal((await p.request({ t: "hub.hello", apps: { example: [1, 1] } })).t, "hub.welcome");
     assert.equal((await p.request({ t: "example.ping" })).t, "example.pong");
     assert.equal((await p.request({ t: "example.write" })).code, "forbidden");
     assert.equal((await p.request({ t: "ping" })).t, "pong");

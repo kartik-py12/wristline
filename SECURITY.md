@@ -52,14 +52,25 @@ deletes its secret at once; the token it keeps can only delete its own record on
 log in. On the Mac, `wristline devices revoke <id>` works whether or not the device is around, and
 `wristline devices` flags devices not seen for 90 days. See PROTOCOL.md section 2a.
 
+## Pairing other apps
+
+`wristline pair --app <id>` pairs a device for another app on the same hub, with only that app's
+scopes. Devices with a camera pair by scanning a QR code that holds a 128-bit one-time secret, so
+the offline code guessing described below doesn't apply to them. A QR window accepts only that
+secret: the typed 8-digit code is refused unless the owner runs `wristline pair --app <id>
+--code-too`, and a confirm that doesn't match counts toward the 3 wrong attempts. App names never appear in the
+mDNS record or the plaintext handshake; the app and its protocol version are agreed inside the
+encrypted channel (PROTOCOL.md 2b and 4c).
+
 ## Known issues
 
 These are open and tracked; fixes are planned.
 
 - **Pairing code can be guessed offline by an active attacker on the same network.** During the
   5-minute pairing window, someone on your Wi-Fi who poses as your Mac receives the watch's
-  confirmation and can try all 10^8 codes offline. Pair on a network you trust. Planned fix: a
-  PAKE (CPace or SPAKE2) or a short code compared on both screens.
+  confirmation and can try all 10^8 codes offline. Pair on a network you trust. Devices with a
+  camera avoid this with QR pairing (`wristline pair --qr`). Planned fix for typed codes: a PAKE
+  (CPace or SPAKE2) or a short code compared on both screens.
 - **A prompt can reach a shell after Claude exits.** If Claude Code quits in a tmux pane or
   Terminal.app tab that the bridge still treats as live, a prompt sent in the next few seconds is
   typed into the shell. Planned fix: check the pane's foreground process right before typing.

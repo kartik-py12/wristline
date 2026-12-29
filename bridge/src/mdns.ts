@@ -21,8 +21,16 @@ export interface Advertisement {
   stop(): void;
 }
 
+/**
+ * The TXT record. It never names the apps on this hub (that would tell the whole Wi-Fi what runs
+ * on the Mac); clients learn about apps only inside the encrypted channel (PROTOCOL.md 4c).
+ */
+export function txtRecord(bridgeId: string, name: string): { v: string; id: string; name: string } {
+  return { v: "1", id: bridgeId, name };
+}
+
 export async function advertise(port: number, bridgeId: string, name: string): Promise<Advertisement> {
-  const txt = { v: "1", id: bridgeId, name };
+  const txt = txtRecord(bridgeId, name);
   const instance = `Wristline ${name}`.slice(0, 63);
   if (process.platform === "darwin") {
     let child: ChildProcess | null = spawn(
