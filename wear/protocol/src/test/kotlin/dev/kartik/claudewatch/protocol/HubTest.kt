@@ -14,7 +14,8 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class HubTest {
-    private val secret = "AAECAwQFBgcICQoLDA0ODw"
+    /** A 22-character QR secret (base64url, no padding) built from the bytes 0..15: a test value, not a key. */
+    private val secret = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16) { it.toByte() })
 
     @Test fun parsesThePairingQr() {
         val qr = QrPairing.parse("wristline://pair?v=1&id=abcd1234&addr=192.168.1.5%3A47821%2C100.101.1.2%3A47821&s=$secret&exp=1800000000")

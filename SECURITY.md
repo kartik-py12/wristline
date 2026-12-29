@@ -38,7 +38,10 @@ Out of scope:
 Every paired device belongs to one app (today: Wristline) and holds explicit scopes. The bridge
 checks them on every message both ways, so only a device that holds `permissions.answer` sees
 permission prompts or can answer them, and only `sessions.read` devices see session text. Records
-from before scopes existed are migrated to Wristline with every Wristline scope. See PROTOCOL.md
+from before scopes existed are migrated to Wristline with every Wristline scope. The hub's own
+Wristline traffic (session text, permission prompts, account alerts) goes only to Wristline devices,
+and another app can't declare Wristline's message types, so a second app's devices never see
+terminal traffic and a prompt never waits for a device that can't answer it. See PROTOCOL.md
 section 4a.
 
 ## Revocation
@@ -53,7 +56,9 @@ log in. On the Mac, `wristline devices revoke <id>` works whether or not the dev
 
 `wristline pair --app <id>` pairs a device for another app on the same hub, with only that app's
 scopes. Devices with a camera pair by scanning a QR code that holds a 128-bit one-time secret, so
-the offline code guessing described below doesn't apply to them. App names never appear in the
+the offline code guessing described below doesn't apply to them. A QR window accepts only that
+secret: the typed 8-digit code is refused unless the owner runs `wristline pair --app <id>
+--code-too`, and a confirm that doesn't match counts toward the 3 wrong attempts. App names never appear in the
 mDNS record or the plaintext handshake; the app and its protocol version are agreed inside the
 encrypted channel (PROTOCOL.md 2b and 4c).
 

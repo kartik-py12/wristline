@@ -85,9 +85,14 @@ Unpairing works from either side, and the Mac always ends up forgetting the devi
   where a typed code would go. The bridge knows `S`, so it checks the confirm as soon as it
   arrives and finishes pairing with nobody typing. With 128 bits, the offline guessing that a typed
   code allows (SECURITY.md) is out of reach.
-- If the confirm doesn't match the QR secret, the connection stays waiting and the user can still
-  type the 8-digit code the device shows (fallback). Pairing is refused over the relay as before.
-- The secret dies with the window: on success, after 3 wrong typed codes, or after 5 minutes.
+- A QR window takes **only the QR secret** by default: if the confirm doesn't match it, the
+  connection is failed with `bad_code`, the mismatch counts as a wrong attempt, and the Mac refuses
+  a typed code (`/control/pair/attempt` answers `reason: "qr_only"`). This keeps phones that can
+  scan off the guessable 8-digit code. Only when the owner asks for both (`wristline pair --app <id>
+  --code-too`) does a mismatch leave the connection waiting for the 8-digit code the device shows.
+  Plain `wristline pair` (a watch, no QR) is unchanged. Pairing is refused over the relay as before.
+- The secret dies with the window: on success, after 3 wrong attempts (typed codes or QR confirms
+  that don't match), or after 5 minutes.
 
 ### Pairing UX (the code is shown on the WATCH and typed on the MAC)
 
@@ -215,11 +220,18 @@ The bridge is a hub that can serve more than one app. Wristline is the built-in 
     pattern of one of the device's scopes. A pattern is an exact type or a prefix ending in `*`.
 - Inbound refusals: `{"t":"error","code":"forbidden"|"unknown_type"|"unknown_app","message","id"}`.
   The connection stays open.
-- Outbound refusals are silent: the message is simply not sent to that device. Broadcasts reach
-  only the devices whose scopes cover the type. Pending `permission.request`s are replayed after
-  auth only to devices that hold `permissions.answer`.
-- A Claude Code permission prompt waits for an answer only if a device that holds
+- Outbound refusals are silent: the message is simply not sent to that device. The hub's own
+  Wristline traffic (`session.*`, `sessions`, `projects`, `permission.*`, `accounts*`, `account.*`)
+  goes only to **Wristline devices**, and among them only to those whose scopes cover the type.
+  Pending `permission.request`s are replayed after auth only to Wristline devices that hold
+  `permissions.answer`.
+- A Claude Code permission prompt waits for an answer only if a Wristline device that holds
   `permissions.answer` is connected; otherwise it goes straight to the terminal prompt.
+- Wristline's namespaces are reserved: another app's definition may not name, in `inbound`,
+  `outbound` or a scope, any type or pattern that could match `session`, `sessions`, `projects`,
+  `permission`, `accounts`, `account` or `prompt`, or anything under them (`session.*`, `sess*`,
+  `s*`, ...); such a definition is rejected. `stt.*` is a shared hub service, not reserved. So a
+  type in those namespaces always means Wristline, whatever apps are installed.
 
 ### Wristline scopes
 

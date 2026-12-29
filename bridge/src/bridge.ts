@@ -95,6 +95,11 @@ interface PairWindow {
   scopes: string[];
   /** QR pairing: the 128-bit one-time secret shown in the QR code (PROTOCOL.md 2b). Never logged. */
   qrSecret: string | null;
+  /**
+   * Whether a code typed on the Mac may finish pairing. Always true without a QR code; in a QR window
+   * only if the owner asked for both (`--code-too`), so phones don't fall back to the guessable code.
+   */
+  typedCode: boolean;
   /** Set when the window closed because a device paired (for `pair` polling the state). */
   paired?: { deviceId: string; deviceName: string; app: string };
 }
@@ -161,7 +166,7 @@ export class Bridge implements ConnectionHost {
     this.accounts = new AccountsHub({
       store: this.store,
       accounts: opts.accounts ?? new AccountStore(opts.stateDir ?? defaultStateDir(), opts.claudeDir ?? defaultClaudeHome()),
-      broadcast: (m) => this.broadcast(m),
+      broadcast: (m) => this.broadcastWristline(m),
       refreshLive: () => this.refreshLive(),
       paneAlive: async (rec) => {
         const ref = paneRef(rec);
@@ -202,11 +207,11 @@ export class Bridge implements ConnectionHost {
     this.store.sdkAvailable = this.sdk.available;
 
     this.store.on("updated", (s: Session) => {
-      this.broadcast({ t: "session.updated", session: s });
+      this.broadcastWristline({ t: "session.updated", session: s });
       this.maybeRefreshInsight(s.id);
     });
     this.store.on("event", (sessionId: string, event: WatchEvent) => {
-      for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
+      for (const c of this.wristlineConns()) if (c.subs.has(sessionId)) c.send({ t: "session.event", sessionId, event });
       this.accounts.onEvent(sessionId, event);
     });
     this.store.on("removed", (sessionId: string) => {
@@ -214,16 +219,16 @@ export class Bridge implements ConnectionHost {
       this.lastStopTs.delete(sessionId);
       this.removedAt.set(sessionId, Date.now());
       for (const c of this.conns) c.subs.delete(sessionId);
-      this.broadcast({ t: "session.removed", sessionId });
+      this.broadcastWristline({ t: "session.removed", sessionId });
     });
     this.store.on("interrupted", (sessionId: string, ts: number) => {
       // Esc, or "No" in the terminal's permission dialog: no hook fires, only the transcript says so.
       this.lastStopTs.set(sessionId, Math.max(ts, Date.now()));
       this.permissions.observeHook(sessionId, "Interrupt");
     });
-    this.permissions.on("request", (msg) => this.broadcast(msg));
+    this.permissions.on("request", (msg) => this.broadcastWristline(msg));
     this.permissions.on("resolved", (r: { requestId: string; sessionId: string; decision: string; by: string }) => {
-      this.broadcast({ t: "permission.resolved", requestId: r.requestId, decision: r.decision, by: r.by });
+      this.broadcastWristline({ t: "permission.resolved", requestId: r.requestId, decision: r.decision, by: r.by });
       if (r.by === "terminal") {
         const rec = this.store.get(r.sessionId);
         if (rec) this.store.addEvent(r.sessionId, { ts: Date.now(), kind: "permission", text: r.decision === "allow" ? "Allowed in terminal" : "Answered in terminal" });
@@ -349,7 +354,7 @@ export class Bridge implements ConnectionHost {
     this.state.relayUrl = next;
     saveState(this.state, this.stateDirPath);
     this.startRelay();
-    this.broadcast({ t: "relay", url: next });
+    this.broadcastCore({ t: "relay", url: next });
     return { ok: true, relay: this.relayStatus() };
   }
 
@@ -415,12 +420,16 @@ export class Bridge implements ConnectionHost {
   pairConfirmArrived(conn: WatchConnection): void {
     const w = this.pair;
     if (!w?.qrSecret || w.pending !== conn) return;
-    void conn.tryPairingSecret(Buffer.from(w.qrSecret, "ascii"), true).then((r) => {
+    void conn.tryPairingSecret(Buffer.from(w.qrSecret, "ascii"), w.typedCode).then((r) => {
       if (r === "ok") {
         log.info(`Paired "${conn.deviceName}" with the QR code`);
         this.finishPairing(conn);
-      } else if (r === "bad_code") {
+      } else if (r === "bad_code" && w.typedCode) {
         log.info(`"${conn.deviceName}" didn't use this window's QR code; waiting for a typed code instead`);
+      } else if (r === "bad_code") {
+        // QR-only window: the connection was failed with bad_code. Count it like a wrong typed code.
+        log.info(`"${conn.deviceName}" didn't use this window's QR code; refused (this window takes only the QR code)`);
+        if (this.pair === w) this.countWrongAttempt(w, conn);
       }
     });
   }
@@ -433,9 +442,9 @@ export class Bridge implements ConnectionHost {
     return g.ok;
   }
 
-  /** Open connections whose devices may answer Claude Code permission prompts. */
+  /** Open Wristline connections whose devices may answer Claude Code permission prompts. */
   private permissionAnswerers(): WatchConnection[] {
-    return this.openConns().filter((c) => this.apps.checkOutbound(c.device, "permission.request").ok && this.apps.checkInbound(c.device, "permission.respond").ok);
+    return this.wristlineConns().filter((c) => this.apps.checkOutbound(c.device, "permission.request").ok && this.apps.checkInbound(c.device, "permission.respond").ok);
   }
 
   handshakeFailed(ip: string): void {
@@ -454,7 +463,7 @@ export class Bridge implements ConnectionHost {
     }
     // Tell the watch where to find us when it's away from this network (null clears it).
     conn.send({ t: "relay", url: this.state.relayUrl ?? null });
-    for (const p of this.permissions.list()) conn.send(p as unknown as Json);
+    if (conn.device?.app === WRISTLINE_APP_ID) for (const p of this.permissions.list()) conn.send(p as unknown as Json);
   }
 
   closed(conn: WatchConnection): void {
@@ -472,8 +481,22 @@ export class Bridge implements ConnectionHost {
     return [...this.conns].filter((c) => c.isOpen);
   }
 
-  private broadcast(msg: Json): void {
-    for (const c of this.conns) if (c.isOpen) c.send(msg);
+  /** Open connections of Wristline devices: the only audience for the hub's own Wristline traffic. */
+  private wristlineConns(): WatchConnection[] {
+    return this.openConns().filter((c) => c.device?.app === WRISTLINE_APP_ID);
+  }
+
+  /**
+   * Core hub messages (the relay address) to every open connection; mayDeliver() still decides per device.
+   * Never use this for Wristline traffic: an app's definition naming a type is not enough to receive it.
+   */
+  private broadcastCore(msg: Json): void {
+    for (const c of this.openConns()) c.send(msg);
+  }
+
+  /** The hub's Wristline traffic (sessions, prompts, accounts): Wristline devices only, then the scope check. */
+  private broadcastWristline(msg: Json): void {
+    for (const c of this.wristlineConns()) c.send(msg);
   }
 
   message(conn: WatchConnection, m: Json): void {
@@ -876,7 +899,7 @@ export class Bridge implements ConnectionHost {
     if (!rec || !this.insights.enabled) return;
     const ins = await this.insights.ensure(rec);
     const msg = ins ? insightMsg(sessionId, ins, false) : { t: "session.insight", sessionId, summary: this.insights.cached(sessionId)?.summary ?? "", replies: this.insights.cached(sessionId)?.replies ?? [], pending: false, failed: true };
-    for (const c of this.conns) if (c.isOpen && c.subs.has(sessionId)) c.send(msg);
+    for (const c of this.wristlineConns()) if (c.subs.has(sessionId)) c.send(msg);
   }
 
   /** When a watched session settles (turn over, asks for approval), refresh its insight. */
@@ -884,7 +907,7 @@ export class Bridge implements ConnectionHost {
     const rec = this.store.get(sessionId);
     if (!rec || !this.insights.enabled || this.insights.fresh(rec)) return;
     if (rec.session.status === "working") return; // wait until the turn settles
-    if (![...this.conns].some((c) => c.isOpen && c.subs.has(sessionId))) return;
+    if (!this.wristlineConns().some((c) => c.subs.has(sessionId))) return;
     clearTimeout(this.insightTimers.get(sessionId));
     const t = setTimeout(() => {
       this.insightTimers.delete(sessionId);
@@ -1445,7 +1468,7 @@ export class Bridge implements ConnectionHost {
    * Opens the pairing window for [opts.app] (default Wristline). Devices of other apps pair with a
    * QR code by default; Wristline watches type a code unless [opts.qr] is set.
    */
-  openPairWindow(opts: { app?: unknown; qr?: unknown } = {}): Json {
+  openPairWindow(opts: { app?: unknown; qr?: unknown; typedCode?: unknown } = {}): Json {
     const app = typeof opts.app === "string" && opts.app ? opts.app : WRISTLINE_APP_ID;
     const def = this.apps.get(app);
     if (!def) {
@@ -1455,17 +1478,19 @@ export class Bridge implements ConnectionHost {
     const w0 = this.pair;
     if (w0 && Date.now() < w0.expiresAt) {
       if (w0.app !== app) return { ok: false, reason: "busy", message: `A pairing window for ${w0.app} is already open. Close it first.` };
-      return { ok: true, expiresAt: w0.expiresAt, alreadyOpen: true, app, scopes: w0.scopes, qr: w0.qrSecret ? this.qrUri(w0) : null };
+      return { ok: true, expiresAt: w0.expiresAt, alreadyOpen: true, app, scopes: w0.scopes, qr: w0.qrSecret ? this.qrUri(w0) : null, typedCode: w0.typedCode };
     }
     const useQr = opts.qr === undefined ? app !== WRISTLINE_APP_ID : opts.qr === true;
     const expiresAt = Date.now() + PAIR_WINDOW_MS;
     const timer = setTimeout(() => this.closePairWindow("expired"), PAIR_WINDOW_MS);
     timer.unref?.();
     const scopes = this.apps.defaultScopes(app)!;
-    this.pair = { expiresAt, wrong: 0, pending: null, timer, app, scopes, qrSecret: useQr ? newQrSecret() : null };
+    // A QR window takes only the 128-bit QR secret unless the owner asked for the typed code too.
+    const typedCode = !useQr || opts.typedCode === true;
+    this.pair = { expiresAt, wrong: 0, pending: null, timer, app, scopes, qrSecret: useQr ? newQrSecret() : null, typedCode };
     this.lastPaired = null;
-    log.info(`Pairing window open for 5 minutes (${app}${useQr ? ", QR code" : ""})`);
-    return { ok: true, expiresAt, alreadyOpen: false, app, scopes, qr: useQr ? this.qrUri(this.pair) : null };
+    log.info(`Pairing window open for 5 minutes (${app}${useQr ? (typedCode ? ", QR code or typed code" : ", QR code only") : ""})`);
+    return { ok: true, expiresAt, alreadyOpen: false, app, scopes, qr: useQr ? this.qrUri(this.pair) : null, typedCode };
   }
 
   private qrUri(w: PairWindow): string {
@@ -1496,6 +1521,7 @@ export class Bridge implements ConnectionHost {
       open: true,
       app: w.app,
       qr: !!w.qrSecret,
+      typedCode: w.typedCode,
       expiresAt: w.expiresAt,
       attemptsLeft: MAX_WRONG_CODES - w.wrong,
       waiting: w.pending ? { deviceName: w.pending.deviceName, ip: w.pending.ip } : null,
@@ -1507,6 +1533,12 @@ export class Bridge implements ConnectionHost {
     if (!w || Date.now() >= w.expiresAt) return { ok: false, reason: "not_pairing", message: "The pairing window is closed. Run `wristline pair` again." };
     const digits = typeof code === "string" ? code.replace(/[\s-]/g, "") : "";
     if (!/^\d{8}$/.test(digits)) return { ok: false, reason: "format", message: "The code is 8 digits." };
+    if (!w.typedCode)
+      return {
+        ok: false,
+        reason: "qr_only",
+        message: `This pairing window takes only the QR code. To allow a typed code too, run \`wristline pair --app ${w.app} --code-too\`.`,
+      };
     if (!w.pending) return { ok: false, reason: "no_watch", message: "No watch is waiting yet. Open Wristline, pick this Mac, then type the code it shows." };
     const conn = w.pending;
     const r: PairResult = await conn.tryPairingCode(digits);
@@ -1518,14 +1550,18 @@ export class Bridge implements ConnectionHost {
       if (this.pair?.pending === conn) this.pair.pending = null;
       return { ok: false, reason: "no_watch", message: "The watch disconnected. Pick this Mac on the watch again." };
     }
-    w.wrong += 1;
-    if (this.pair?.pending === conn) this.pair.pending = null;
-    const left = MAX_WRONG_CODES - w.wrong;
-    if (left <= 0) {
-      this.closePairWindow("too many wrong codes");
-      return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `wristline pair` again." };
-    }
+    const left = this.countWrongAttempt(w, conn);
+    if (left <= 0) return { ok: false, reason: "locked", attemptsLeft: 0, message: "Wrong code 3 times; pairing window closed. Run `wristline pair` again." };
     return { ok: false, reason: "bad_code", attemptsLeft: left, message: `Wrong code. The watch will show a new code; ${left} attempt${left === 1 ? "" : "s"} left.` };
+  }
+
+  /** A wrong typed code or QR confirm: frees the slot, and closes the window at MAX_WRONG_CODES. Returns attempts left. */
+  private countWrongAttempt(w: PairWindow, conn: WatchConnection): number {
+    w.wrong += 1;
+    if (w.pending === conn) w.pending = null;
+    const left = MAX_WRONG_CODES - w.wrong;
+    if (left <= 0 && this.pair === w) this.closePairWindow("too many wrong codes");
+    return left;
   }
 
   // ---------------------------------------------------------------- devices
