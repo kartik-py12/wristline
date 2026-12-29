@@ -1,13 +1,16 @@
 import { InsightService } from "../src/insight.js";
 import { TerminalApp } from "../src/terminal.js";
 import { BackgroundAgents } from "../src/agents.js";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bridge, type BridgeOptions } from "../src/bridge.js";
 import { request } from "../src/control.js";
-import { readControlToken } from "../src/state.js";
+import { readControlToken, statePath } from "../src/state.js";
+import type { AppDefinition } from "../src/hub/apps.js";
+import type { WatchCreds } from "./fake-watch.js";
 import { setQuiet } from "../src/log.js";
 
 setQuiet(process.env.CLAUDE_WATCH_TEST_VERBOSE !== "1");
@@ -95,3 +98,32 @@ export async function waitFor<T>(fn: () => T | Promise<T>, timeoutMs = 5000, lab
 }
 
 export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------ hub: devices of several apps
+
+export const BRIDGE_ID = "abcd1234";
+
+export const EXAMPLE_APP: AppDefinition = {
+  id: "example",
+  proto: [1, 1],
+  inbound: ["example.*"],
+  outbound: ["example.*"],
+  scopes: { "example.read": ["example.ping", "example.pong"], "example.write": ["example.write*"] },
+  defaultScopes: ["example.read"],
+  routes: { default: ["lan"], optIn: ["relay"] },
+};
+
+export function seedState(dir: string, devices: Array<Record<string, unknown>>): void {
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(statePath(dir), JSON.stringify({ bridgeId: BRIDGE_ID, devices }), { mode: 0o600 });
+}
+
+export function newDevice(extra: Record<string, unknown> = {}): { record: Record<string, unknown>; creds: WatchCreds } {
+  const deviceId = crypto.randomUUID();
+  const deviceSecret = crypto.randomBytes(32).toString("base64");
+  return {
+    record: { deviceId, deviceName: "dev", deviceSecret, pairedAt: Date.now(), lastSeenAt: null, ...extra },
+    creds: { deviceId, deviceSecret, bridgeId: BRIDGE_ID, name: "Test Mac" },
+  };
+}
+

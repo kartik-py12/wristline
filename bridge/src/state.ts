@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { stateDir } from "./config.js";
+import { WRISTLINE_APP_ID, WRISTLINE_DEFAULT_SCOPES } from "./hub/apps.js";
 
 export interface PairedDevice {
   deviceId: string;
@@ -12,6 +13,45 @@ export interface PairedDevice {
   deviceSecret: string; // base64, 32 bytes. Never log.
   pairedAt: number;
   lastSeenAt: number | null;
+  /** The one app this device belongs to (hub/apps.ts). Watches paired before apps existed are "wristline". */
+  app: string;
+  /** What the device may do inside its app. Checked on every message both ways. */
+  scopes: string[];
+}
+
+/**
+ * Brings a stored device record up to date. Records from before the hub had apps become Wristline
+ * watches with every Wristline scope, so old watches keep working unchanged. Returns null for a
+ * record too broken to keep.
+ */
+export function normalizeDevice(raw: unknown): { device: PairedDevice; migrated: boolean } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const d = raw as Record<string, unknown>;
+  if (typeof d.deviceId !== "string" || typeof d.deviceSecret !== "string") return null;
+  let migrated = false;
+  let app = d.app;
+  let scopes = d.scopes;
+  if (typeof app !== "string" || !app) {
+    app = WRISTLINE_APP_ID;
+    migrated = true;
+  }
+  if (!Array.isArray(scopes) || scopes.some((s) => typeof s !== "string")) {
+    scopes = app === WRISTLINE_APP_ID ? [...WRISTLINE_DEFAULT_SCOPES] : [];
+    migrated = true;
+  }
+  return {
+    device: {
+      ...(d as object),
+      deviceId: d.deviceId,
+      deviceName: typeof d.deviceName === "string" ? d.deviceName : "device",
+      deviceSecret: d.deviceSecret,
+      pairedAt: typeof d.pairedAt === "number" ? d.pairedAt : 0,
+      lastSeenAt: typeof d.lastSeenAt === "number" ? d.lastSeenAt : null,
+      app: app as string,
+      scopes: [...new Set(scopes as string[])],
+    },
+    migrated,
+  };
 }
 
 export interface BridgeState {
@@ -58,11 +98,24 @@ export function loadState(dir = stateDir()): BridgeState {
   try {
     const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<BridgeState>;
     if (typeof raw.bridgeId === "string" && /^[0-9a-f]{8}$/.test(raw.bridgeId)) {
+      let migrated = false;
+      const devices: PairedDevice[] = [];
+      for (const r of Array.isArray(raw.devices) ? raw.devices : []) {
+        const n = normalizeDevice(r);
+        if (!n) {
+          migrated = true;
+          continue;
+        }
+        migrated ||= n.migrated;
+        devices.push(n.device);
+      }
       const st: BridgeState = {
+        ...(raw as object),
         bridgeId: raw.bridgeId,
-        devices: Array.isArray(raw.devices) ? raw.devices : [],
+        devices,
         relayUrl: typeof raw.relayUrl === "string" ? raw.relayUrl : null,
       };
+      if (migrated) saveState(st, dir);
       // Re-assert permissions in case something loosened them.
       try {
         fs.chmodSync(file, 0o600);
