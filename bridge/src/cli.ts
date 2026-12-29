@@ -33,9 +33,10 @@ Usage:
                                   Use a self-hosted relay so the watch reaches this Mac from any
                                   network (docs/RELAY.md). Without arguments: show its state
   wristline pair               Open a 5-minute pairing window and type the code shown on the watch
-  wristline pair --app <id> [--qr | --no-qr]
+  wristline pair --app <id> [--qr | --no-qr] [--code-too]
                                   Pair a device for another app on this hub. Shows a QR code with a
-                                  one-time secret (typed code as fallback); --qr for a watch too
+                                  one-time secret; only that secret pairs unless --code-too also
+                                  allows the typed code; --qr for a watch too
   wristline devices            List paired devices with their app, scopes and last seen
   wristline devices revoke <deviceId>
                                   Forget a device; its secret stops working at once
@@ -115,12 +116,14 @@ async function cmdStart(args: string[]): Promise<number> {
 async function cmdPair(args: string[]): Promise<number> {
   let app: string | undefined;
   let qr: boolean | undefined;
+  let typedCode = false;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--app") app = args[++i];
     else if (args[i] === "--qr") qr = true;
     else if (args[i] === "--no-qr") qr = false;
+    else if (args[i] === "--code-too") typedCode = true;
     else {
-      console.error("Usage: wristline pair [--app <id>] [--qr | --no-qr]");
+      console.error("Usage: wristline pair [--app <id>] [--qr | --no-qr] [--code-too]");
       return 1;
     }
   }
@@ -128,9 +131,9 @@ async function cmdPair(args: string[]): Promise<number> {
     console.error("Usage: wristline pair --app <id>");
     return 1;
   }
-  let opened: { ok: boolean; expiresAt: number; app: string; scopes: string[]; qr: string | null; message?: string };
+  let opened: { ok: boolean; expiresAt: number; app: string; scopes: string[]; qr: string | null; typedCode?: boolean; message?: string };
   try {
-    opened = await request("POST", "/control/pair/open", { app, qr });
+    opened = await request("POST", "/control/pair/open", { app, qr, typedCode });
   } catch (e) {
     if (e instanceof BridgeDown) {
       console.error("The bridge is not running. Start it at login with `wristline service install`, or in another terminal with `wristline start`.");
@@ -150,7 +153,8 @@ async function cmdPair(args: string[]): Promise<number> {
     if (art) console.log(art);
     else console.log("(Install the optional `uqr` package to draw the QR code here.)");
     console.log(`Scan this with the app, or paste: ${opened.qr}`);
-    console.log("If the device can't scan, type the code it shows instead.");
+    if (opened.typedCode) console.log("If the device can't scan, type the code it shows instead.");
+    else console.log("Only this QR code pairs. Waiting for the device… (Ctrl-C to cancel)");
   } else {
     console.log("Open Wristline on your watch, pick this Mac, then type the code it shows:");
   }
@@ -173,9 +177,17 @@ async function cmdPair(args: string[]): Promise<number> {
       })()
     : null;
   const stopped = new Promise<null>((resolve) => stop.signal.addEventListener("abort", () => resolve(null)));
+  const rlClosed = new Promise<null>((resolve) => rl.once("close", () => resolve(null)));
   const ask = async (): Promise<string | null> => {
     const remaining = opened.expiresAt - Date.now();
     if (remaining <= 0 || stop.signal.aborted) return null;
+    if (opened.qr && !opened.typedCode) {
+      // QR only: nothing to type. Wait for the device, the window to close, or Ctrl-C.
+      let t: NodeJS.Timeout | undefined;
+      await Promise.race([stopped, rlClosed, new Promise((r) => (t = setTimeout(r, remaining)))]);
+      clearTimeout(t);
+      return null;
+    }
     if (lines) {
       process.stdout.write("Code: ");
       const r = await Promise.race([lines.next(), stopped]);
