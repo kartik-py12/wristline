@@ -1,12 +1,13 @@
 /**
- * Deepgram streaming STT proxy. The API key never leaves the Mac.
+ * Deepgram proxy: streaming speech to text, and text to speech. The API key never leaves the Mac.
  */
 import WebSocket from "ws";
 import { run } from "./exec.js";
 import { log } from "./log.js";
 
 const DEFAULT_URL = "wss://api.deepgram.com/v1/listen";
-const MAX_STREAM_MS = 3 * 60_000;
+/** Only a guard against a microphone left open: the speaker decides when they are done, never a pause. */
+const MAX_STREAM_MS = 30 * 60_000;
 const MAX_BUFFERED_CHUNKS = 200;
 
 let cachedKey: string | null | undefined;
@@ -155,5 +156,96 @@ export class SttStream {
     clearTimeout(this.killTimer);
     this.cb.result(this.currentText(), true);
     this.cb.end();
+  }
+}
+
+// ---------------------------------------------------------------- text to speech
+
+const DEFAULT_TTS_URL = "https://api.deepgram.com/v2/speak";
+/** Deepgram Flux "Arjun": an Indian male voice that reads English and Hindi. */
+export const DEFAULT_VOICE = "flux-arjun-hi";
+export const TTS_SAMPLE_RATE = 24_000;
+export const MAX_TTS_CHARS = 2_000;
+const MAX_TTS_MS = 5 * 60_000;
+const TTS_CHUNK_BYTES = 9_600; // 200 ms, so one message stays small
+
+export const isVoice = (v: unknown): v is string => typeof v === "string" && /^flux-[a-z]{2,24}-[a-z]{2}$/.test(v);
+
+/** The voice to use: the app's choice, else CLAUDE_WATCH_TTS_VOICE, else Arjun. */
+export function voiceFor(requested: unknown): string {
+  if (isVoice(requested)) return requested;
+  return isVoice(process.env.CLAUDE_WATCH_TTS_VOICE) ? process.env.CLAUDE_WATCH_TTS_VOICE : DEFAULT_VOICE;
+}
+
+export interface TtsCallbacks {
+  /** PCM16LE mono at TTS_SAMPLE_RATE, always whole samples. */
+  audio(chunk: Buffer): void;
+  /** Once, unless stopped. `error` when the sound was cut short. */
+  end(error?: string): void;
+}
+
+/** One spoken text. Audio is passed on as Deepgram makes it, so playback can start at the first chunk. */
+export class TtsStream {
+  private abort = new AbortController();
+  private stopped = false;
+  private reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+  constructor(private key: string, private text: string, private voice: string, private cb: TtsCallbacks) {}
+
+  /** Resolves once Deepgram accepted the text; rejects with a readable error. Then call pump(). */
+  async open(): Promise<void> {
+    const q = new URLSearchParams({ model: this.voice, encoding: "linear16", sample_rate: String(TTS_SAMPLE_RATE), container: "none" });
+    const connect = setTimeout(() => this.abort.abort(), 10_000);
+    let res: Response;
+    try {
+      res = await fetch(`${process.env.CLAUDE_WATCH_DEEPGRAM_TTS_URL || DEFAULT_TTS_URL}?${q}`, {
+        method: "POST",
+        headers: { Authorization: `Token ${this.key}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: this.text }),
+        signal: this.abort.signal,
+      });
+    } catch (e) {
+      throw new Error(this.stopped ? "stopped" : `Cannot reach Deepgram: ${(e as Error).message}`);
+    } finally {
+      clearTimeout(connect);
+    }
+    if (!res.ok || !res.body) {
+      void res.body?.cancel().catch(() => undefined);
+      throw new Error(res.status === 401 || res.status === 403 ? "Deepgram rejected the API key" : `Deepgram HTTP ${res.status}`);
+    }
+    this.reader = res.body.getReader();
+  }
+
+  /** Passes the audio on until it ends or stop() is called. */
+  async pump(): Promise<void> {
+    const guard = setTimeout(() => this.abort.abort(), MAX_TTS_MS);
+    guard.unref?.();
+    let rest = Buffer.alloc(0);
+    let error: string | undefined;
+    try {
+      for (;;) {
+        const { done, value } = await this.reader!.read();
+        if (this.stopped) return;
+        if (value) rest = Buffer.concat([rest, value]);
+        while (rest.length >= TTS_CHUNK_BYTES) {
+          this.cb.audio(rest.subarray(0, TTS_CHUNK_BYTES));
+          rest = rest.subarray(TTS_CHUNK_BYTES);
+        }
+        if (done) break;
+      }
+      const whole = rest.length - (rest.length % 2);
+      if (whole > 0) this.cb.audio(rest.subarray(0, whole));
+    } catch (e) {
+      error = `Speech was cut short: ${(e as Error).message}`;
+    } finally {
+      clearTimeout(guard);
+    }
+    if (!this.stopped) this.cb.end(error);
+  }
+
+  /** Stops at once, without another callback. */
+  stop(): void {
+    this.stopped = true;
+    this.abort.abort();
   }
 }
