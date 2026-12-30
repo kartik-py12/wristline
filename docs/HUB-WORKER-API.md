@@ -151,7 +151,7 @@ States reported by `wristline apps` and `GET /control/apps`: `stopped`, `startin
 | `scopes` | 1-50 scope names (`^[a-z][a-zA-Z0-9]*(\.[a-zA-Z0-9]+)*$`), each a list of patterns. A scope covers types in both directions. |
 | `defaultScopes` | Scopes a device gets at `wristline pair --app <id>`. Default: every scope. |
 | `routes` | Worker apps are **always LAN-only by default**. Listing `relay` in `default` or `optIn` only makes the relay available as an owner opt-in (`wristline apps relay <id> on`). |
-| `services` | Shared hub services. Only `"stt"` exists (section 8). |
+| `services` | Shared hub services: `"stt"` and `"tts"` (section 8). |
 | `features` | Feature flags this app version supports, negotiated per device in `hub.welcome`. |
 | `version` | Free text, for logs. |
 
@@ -253,13 +253,26 @@ with the socket left open unless noted:
 | `version_mismatch` | From `hub.hello`; the hub closes |
 | `wrong_app` | From `hub.hello`; the hub forgets the device and closes |
 
-## 8. Shared service: speech to text
+## 8. Shared services: speech to text, text to speech
 
 If `services` includes `"stt"`, devices that hold a scope covering `stt.*` can use the hub's
 Deepgram streaming exactly like Wristline watches (`stt.start`, `stt.audio`, `stt.stop` →
 `ack`, `stt.result`, `stt.end`; PROTOCOL.md section 4). The hub handles these itself; they never
 reach the worker, and the Deepgram key never leaves the Mac. Put `stt.*` in both `inbound` and
 `outbound` and in a scope (for example `voice.stt`).
+
+If `services` includes `"tts"`, the hub also speaks text for the app's devices, with the same key:
+
+| Message | Direction | Fields |
+|---|---|---|
+| `tts.start` | device → hub | `id, streamId, text` (up to 2,000 characters), `voice?` (a Deepgram Flux voice) → `ack` |
+| `tts.audio` | hub → device | `streamId, seq, sampleRate:24000, data:<b64 PCM16LE mono>`, sent as it is made |
+| `tts.end` | hub → device | `streamId, error?` |
+| `tts.stop` | device → hub | `streamId`; no more messages follow |
+
+A new `tts.start` replaces the text being spoken. The default voice is `flux-arjun-hi`;
+`CLAUDE_WATCH_TTS_VOICE` changes it. A hub without this service refuses a register that lists
+`"tts"`, so update the hub before the worker.
 
 ## 9. Routes and the relay
 

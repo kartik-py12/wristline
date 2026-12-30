@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
@@ -109,6 +110,55 @@ test("worker: the echo example registers, gets its devices' messages and answers
     const stt = await p.request({ t: "stt.start", streamId: "s1", sampleRate: 16000, encoding: "linear16", channels: 1 });
     assert.equal(stt.t, "ack");
     assert.equal(stt.ok, false, "no Deepgram key in tests, but the hub answered");
+
+    // The hub's tts service: no key here, a device without the scope, then a fake Deepgram.
+    assert.equal((await p.request({ t: "tts.start", streamId: "t0", text: "hi" })).ok, false);
+    const speech = Buffer.from(Array.from({ length: 20_001 }, (_, i) => i % 251)); // odd: half a sample at the end
+    const asked: { url: string; auth?: string; text: string }[] = [];
+    let status = 200;
+    const dg = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        asked.push({ url: req.url!, auth: req.headers.authorization, text: JSON.parse(body).text });
+        res.writeHead(status);
+        res.write(speech.subarray(0, 7_001)); // splits a sample across network chunks
+        if (JSON.parse(body).text === "long") return; // keeps talking
+        setTimeout(() => res.end(speech.subarray(7_001)), 20);
+      });
+    });
+    await new Promise<void>((r) => dg.listen(0, "127.0.0.1", r));
+    const saved = { key: process.env.DEEPGRAM_API_KEY, url: process.env.CLAUDE_WATCH_DEEPGRAM_TTS_URL };
+    process.env.DEEPGRAM_API_KEY = "test-key";
+    process.env.CLAUDE_WATCH_DEEPGRAM_TTS_URL = `http://127.0.0.1:${(dg.address() as any).port}/v2/speak`;
+    try {
+      assert.equal((await p.request({ t: "tts.start", streamId: "t1", text: "You have ten rupees left." })).ok, true);
+      await p.next((m) => m.t === "tts.end" && m.streamId === "t1" && !m.error);
+      const parts = p.inbox.filter((m) => m.t === "tts.audio" && m.streamId === "t1");
+      assert.deepEqual(parts.map((m) => m.seq), parts.map((_, i) => i));
+      const got = parts.map((m) => Buffer.from(m.data, "base64"));
+      assert.ok(got.every((b) => b.length % 2 === 0), "whole samples only");
+      assert.ok(Buffer.concat(got).equals(speech.subarray(0, 20_000)));
+      assert.match(asked[0].url, /model=flux-arjun-hi&encoding=linear16&sample_rate=24000/);
+      assert.deepEqual([asked[0].auth, asked[0].text], ["Token test-key", "You have ten rupees left."]);
+      assert.match((await p.request({ t: "tts.start", streamId: "t2", text: "x".repeat(2_001) })).error, /longer than/);
+      // Stopping ends it without another message; a new text replaces the one being spoken.
+      assert.equal((await p.request({ t: "tts.start", streamId: "t3", text: "long", voice: "flux-divya-hi" })).ok, true);
+      assert.match(asked.at(-1)!.url, /model=flux-divya-hi/);
+      p.send({ t: "tts.stop", streamId: "t3" });
+      assert.equal((await p.request({ t: "tts.start", streamId: "t4", text: "long", voice: "../x" })).ok, true);
+      assert.match(asked.at(-1)!.url, /model=flux-arjun-hi/);
+      status = 401;
+      assert.match((await p.request({ t: "tts.start", streamId: "t5", text: "hi" })).error, /rejected the API key/);
+      await sleep(100);
+      assert.equal(p.inbox.filter((m) => m.t === "tts.end" && ["t3", "t4", "t5"].includes(m.streamId)).length, 0);
+    } finally {
+      for (const [k, v] of [["DEEPGRAM_API_KEY", saved.key], ["CLAUDE_WATCH_DEEPGRAM_TTS_URL", saved.url]] as const)
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      dg.closeAllConnections();
+      dg.close();
+    }
 
     // Broadcast reaches only negotiated devices of this app.
     const p2 = await FakeWatch.auth(tb.url, phone2.creds);

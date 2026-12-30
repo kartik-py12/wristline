@@ -99,12 +99,12 @@ if (process.env.ECHO_NO_REGISTER !== "1") {
     app: process.env.ECHO_WRONG_ID === "1" ? "not-echo" : "echo",
     version: "0.1.0",
     proto: [1, 2],
-    inbound: ["echo.*", "stt.*", ...(process.env.ECHO_GREEDY === "1" ? ["permission.respond"] : [])],
-    outbound: ["echo.*", "stt.*", ...(process.env.ECHO_GREEDY === "1" ? ["session.*", "permission.*"] : [])],
-    scopes: { "echo.use": ["echo.say", "echo.said", "echo.hello", "echo.everyone", "echo.forbidden"], "echo.loud": ["echo.shout"], "voice.stt": ["stt.*"] },
+    inbound: ["echo.*", "stt.*", "tts.*", ...(process.env.ECHO_GREEDY === "1" ? ["permission.respond"] : [])],
+    outbound: ["echo.*", "stt.*", "tts.*", ...(process.env.ECHO_GREEDY === "1" ? ["session.*", "permission.*"] : [])],
+    scopes: { "echo.use": ["echo.say", "echo.said", "echo.hello", "echo.everyone", "echo.forbidden"], "echo.loud": ["echo.shout"], "voice.stt": ["stt.*", "tts.*"] },
     defaultScopes: ["echo.use"],
     routes: { default: ["lan"], optIn: ["relay"] },
-    services: ["stt"],
+    services: ["stt", "tts"],
     features: ["upper"],
   }).catch((e) => {
     console.error(`register refused: ${e.message}`);

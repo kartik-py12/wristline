@@ -29,7 +29,7 @@ export interface AppDefinition {
   defaultScopes?: string[];
   /** Routes a device of this app may use: `default` always, `optIn` once the owner turns it on. */
   routes: { default: Route[]; optIn: Route[] };
-  /** Shared hub services this app uses (e.g. "stt": the hub's Deepgram proxy). */
+  /** Shared hub services this app uses: "stt" and "tts", the hub's Deepgram proxy. */
   services?: string[];
   /** Feature flags this side of the app supports (negotiated in hub.welcome). */
   features?: string[];
@@ -201,7 +201,8 @@ export function validateAppDefinition(def: unknown): string | null {
   const r = d.routes;
   const okRoutes = (x: unknown) => Array.isArray(x) && x.every((v) => v === "lan" || v === "relay");
   if (!r || !okRoutes(r.default) || !okRoutes(r.optIn)) return 'routes must be {default: ("lan"|"relay")[], optIn: [...]}';
-  if (d.services !== undefined && (!Array.isArray(d.services) || d.services.some((s) => s !== "stt"))) return 'services may only list "stt"';
+  if (d.services !== undefined && (!Array.isArray(d.services) || d.services.some((s) => s !== "stt" && s !== "tts")))
+    return 'services may only list "stt" and "tts"';
   if (d.features !== undefined && (!Array.isArray(d.features) || d.features.some((f) => typeof f !== "string" || f.length > 40)))
     return "features must be short strings";
   return null;

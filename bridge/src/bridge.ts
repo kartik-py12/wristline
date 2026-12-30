@@ -20,7 +20,7 @@ import {
   wsPort as defaultWsPort,
 } from "./config.js";
 import { WatchConnection, type ConnectionHost, type PairResult } from "./connection.js";
-import { getDeepgramKey, NO_KEY_ERROR, SttStream } from "./deepgram.js";
+import { getDeepgramKey, MAX_TTS_CHARS, NO_KEY_ERROR, SttStream, TTS_SAMPLE_RATE, TtsStream, voiceFor } from "./deepgram.js";
 import { findRecentTranscripts } from "./discovery.js";
 import { gitBranch } from "./git.js";
 import { run } from "./exec.js";
@@ -122,6 +122,7 @@ export class Bridge implements ConnectionHost {
   private sdk!: SdkRunner;
   private conns = new Set<WatchConnection>();
   private stt = new Map<WatchConnection, Map<string, SttStream>>();
+  private tts = new Map<WatchConnection, Map<string, TtsStream>>();
   private pair: PairWindow | null = null;
   private limiter = new RateLimiter();
   private http: http.Server | null = null;
@@ -474,6 +475,8 @@ export class Bridge implements ConnectionHost {
     const streams = this.stt.get(conn);
     if (streams) for (const s of streams.values()) s.abort();
     this.stt.delete(conn);
+    for (const s of this.tts.get(conn)?.values() ?? []) s.stop();
+    this.tts.delete(conn);
     if (conn.deviceId) log.info(`Watch disconnected: ${conn.label()}`);
   }
 
@@ -538,6 +541,10 @@ export class Bridge implements ConnectionHost {
         this.sttMessage(conn, m, id);
         return;
       }
+      if (m.t.startsWith("tts.") && this.apps.get(app)?.services?.includes("tts")) {
+        this.ttsMessage(conn, m, id);
+        return;
+      }
       const h = this.appHandlers.get(app);
       if (h) {
         h.onMessage(conn, m);
@@ -571,6 +578,53 @@ export class Bridge implements ConnectionHost {
         else if (typeof m.streamId === "string") conn.send({ t: "stt.end", streamId: m.streamId });
         return;
       }
+    }
+  }
+
+  /** Text to speech (Deepgram on the Mac) for apps that list the "tts" service. */
+  private ttsMessage(conn: WatchConnection, m: Json, id: string | undefined): void {
+    if (m.t === "tts.start") {
+      void this.ttsStart(conn, m).then((r) => {
+        log.info(`Speech out: ${r.ok ? "stream open" : `refused (${r.error})`}`);
+        conn.send({ t: "ack", id, ok: r.ok, ...(r.error ? { error: r.error } : {}) });
+        if (r.stream) void r.stream.pump();
+      });
+    } else if (m.t === "tts.stop" && typeof m.streamId === "string") {
+      this.tts.get(conn)?.get(m.streamId)?.stop();
+      this.tts.get(conn)?.delete(m.streamId);
+    }
+  }
+
+  private async ttsStart(conn: WatchConnection, m: Json): Promise<{ ok: boolean; error?: string; stream?: TtsStream }> {
+    const streamId = m.streamId;
+    if (typeof streamId !== "string" || !streamId || streamId.length > 64) return { ok: false, error: "streamId required" };
+    const text = typeof m.text === "string" ? m.text.trim() : "";
+    if (!text) return { ok: false, error: "text required" };
+    if (text.length > MAX_TTS_CHARS) return { ok: false, error: `text is longer than ${MAX_TTS_CHARS} characters` };
+    const key = await getDeepgramKey();
+    if (!key) return { ok: false, error: NO_KEY_ERROR };
+    if (!this.conns.has(conn)) return { ok: false, error: "disconnected" };
+    let streams = this.tts.get(conn);
+    if (!streams) this.tts.set(conn, (streams = new Map()));
+    // One voice at a time: a new text replaces the one being spoken.
+    for (const s of streams.values()) s.stop();
+    streams.clear();
+    let seq = 0;
+    const s = new TtsStream(key, text, voiceFor(m.voice), {
+      audio: (chunk) => conn.send({ t: "tts.audio", streamId, seq: seq++, sampleRate: TTS_SAMPLE_RATE, data: chunk.toString("base64") }),
+      end: (error) => {
+        if (streams!.get(streamId) === s) streams!.delete(streamId);
+        conn.send({ t: "tts.end", streamId, ...(error ? { error } : {}) });
+      },
+    });
+    streams.set(streamId, s);
+    try {
+      await s.open();
+      return { ok: true, stream: s };
+    } catch (e) {
+      if (streams.get(streamId) === s) streams.delete(streamId);
+      s.stop();
+      return { ok: false, error: (e as Error).message };
     }
   }
 
